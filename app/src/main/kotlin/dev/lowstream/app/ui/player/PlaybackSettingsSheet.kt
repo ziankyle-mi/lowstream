@@ -1,6 +1,5 @@
 package dev.lowstream.app.ui.player
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -20,6 +21,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lowstream.app.model.SubtitleOption
+import dev.lowstream.app.ui.components.ChipRow
 import dev.lowstream.app.ui.components.HairlineRule
 import dev.lowstream.app.ui.components.LowstreamToggle
 import dev.lowstream.app.ui.components.SectionLabel
@@ -34,6 +37,10 @@ import kotlin.math.abs
 fun PlaybackSettingsSheet(
     currentSpeed: Float,
     currentQuality: String,
+    qualities: List<String>,
+    captions: List<SubtitleOption>,
+    caption: SubtitleOption?,
+    onCaption: (SubtitleOption?) -> Unit,
     backgroundAudio: Boolean,
     sponsorBlockEnabled: Boolean,
     onDismiss: () -> Unit,
@@ -44,14 +51,13 @@ fun PlaybackSettingsSheet(
 ) {
     val colors = LowstreamThemeTokens.colors
     val speeds = listOf(1.0f to "1.0×", 1.25f to "1.25×", 1.5f to "1.5×", 2.0f to "2.0×")
-    val qualities = listOf("720p", "1080p", "Audio Only")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         contentColor = colors.ink,
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -60,7 +66,8 @@ fun PlaybackSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Playback Settings",
+                    text = "Playback",
+                    modifier = Modifier.weight(1f),
                     color = colors.ink,
                     fontFamily = InterFontFamily,
                     fontSize = 20.sp,
@@ -80,7 +87,7 @@ fun PlaybackSettingsSheet(
             }
             HairlineRule()
 
-            SectionLabel("Playback Speed")
+            SectionLabel("Speed")
             val speedIdx = speeds.indexOfFirst { abs(it.first - currentSpeed) < 0.05f }.coerceAtLeast(0)
             SegmentedControl(
                 options = speeds.map { it.second },
@@ -88,37 +95,37 @@ fun PlaybackSettingsSheet(
                 onSelect = { onSelectSpeed(speeds[it].first) },
             )
 
-            SectionLabel("Video Quality")
-            val qIdx = when {
-                currentQuality.equals("Audio Only", true) -> 2
-                currentQuality.contains("720") -> 0
-                else -> 1
+            if (qualities.isNotEmpty()) {
+                SectionLabel("Quality")
+                ChipRow(qualities, currentQuality, onSelectQuality)
             }
-            SegmentedControl(
-                options = qualities,
-                selectedIndex = qIdx,
-                onSelect = { onSelectQuality(qualities[it]) },
-            )
+            if (captions.isNotEmpty()) {
+                SectionLabel("Captions")
+                val labels = captions.map { it.label.ifBlank { it.languageCode } }
+                ChipRow(listOf("Off") + labels, labels.getOrNull(captions.indexOf(caption)) ?: "Off", { label ->
+                    onCaption(captions.getOrNull(labels.indexOf(label)))
+                })
+            }
 
             Spacer(Modifier.height(8.dp))
             SettingRow(
-                title = "Background Play",
+                title = "Background audio",
                 subtitle = "Keep audio playing with screen off",
                 trailing = {
                     LowstreamToggle(
                         checked = backgroundAudio,
-                        label = "Background Play",
+                        label = "Background audio",
                         onCheckedChange = onBackgroundAudioChange,
                     )
                 },
             )
             SettingRow(
-                title = "Skip Sponsors",
-                subtitle = "Auto-skip sponsored segments",
+                title = "Skip segments",
+                subtitle = "Sponsors, intros and outros via SponsorBlock",
                 trailing = {
                     LowstreamToggle(
                         checked = sponsorBlockEnabled,
-                        label = "Skip Sponsors",
+                        label = "Skip segments",
                         onCheckedChange = onSponsorBlockChange,
                     )
                 },

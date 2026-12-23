@@ -22,7 +22,6 @@ class PrefsStore(context: Context) {
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSOR_BLOCK, true),
             themeMode = theme,
             playbackSpeed = prefs.getFloat(KEY_SPEED, 1.0f),
-            audioOnly = prefs.getBoolean(KEY_AUDIO_ONLY, false),
         )
     }
 
@@ -51,17 +50,11 @@ class PrefsStore(context: Context) {
         _state.value = _state.value.copy(playbackSpeed = speed)
     }
 
-    fun setAudioOnly(audioOnly: Boolean) {
-        prefs.edit().putBoolean(KEY_AUDIO_ONLY, audioOnly).apply()
-        _state.value = _state.value.copy(audioOnly = audioOnly)
-    }
-
     companion object {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_QUALITY = "default_quality"
         private const val KEY_BG_AUDIO = "background_audio"
         private const val KEY_SPONSOR_BLOCK = "sponsor_block"
         private const val KEY_SPEED = "playback_speed"
-        private const val KEY_AUDIO_ONLY = "audio_only"
     }
 }

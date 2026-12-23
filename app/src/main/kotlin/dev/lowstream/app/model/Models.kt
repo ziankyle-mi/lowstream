@@ -137,7 +137,6 @@ data class AppPrefs(
     val sponsorBlockEnabled: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val playbackSpeed: Float = 1.0f,
-    val audioOnly: Boolean = false,
 )
 
 object Formatters {
@@ -216,8 +215,9 @@ object Formatters {
         return url.hashCode().toUInt().toString(16)
     }
 
-    fun remainingTotal(videos: List<VideoItem>): String {
-        val sec = videos.sumOf { it.durationSec.coerceAtLeast(0L) }
+    fun remainingTotal(videos: List<VideoItem>): String = remainingTime(videos.sumOf { it.durationSec.coerceAtLeast(0L) })
+
+    fun remainingTime(sec: Long): String {
         val h = sec / 3600
         val m = (sec % 3600) / 60
         return if (h > 0) "${h}H ${m}M REMAINING" else "${m}M REMAINING"

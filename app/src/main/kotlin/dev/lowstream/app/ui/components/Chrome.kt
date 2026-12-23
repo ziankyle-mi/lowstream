@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,17 +12,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,12 +32,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -130,47 +132,59 @@ fun ChipRow(
     val colors = LowstreamThemeTokens.colors
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items.forEach { label ->
-                val isSelected = label == selectedItem
-                val bg by animateColorAsState(if (isSelected) colors.ink else colors.surface, tween(200), label = "chipBg")
-                val fg by animateColorAsState(if (isSelected) colors.surface else colors.ink, tween(200), label = "chipFg")
-                val border by animateColorAsState(if (isSelected) colors.ink else colors.rule, tween(200), label = "chipBd")
-
+                val selected = label == selectedItem
+                val ink by animateColorAsState(if (selected) colors.ink else colors.muted, tween(140), label = "tab")
                 Box(
-                    modifier = Modifier
-                        .sizeIn(minHeight = 48.dp)
-                        .clickable(role = Role.Tab) { onSelect(label) }
-                        .semantics {
-                            selected = isSelected
-                            stateDescription = if (isSelected) "Selected" else "Not selected"
+                    Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .selectable(selected, role = Role.Tab) { onSelect(label) }
+                        .padding(horizontal = 8.dp)
+                        .drawBehind {
+                            if (selected) drawLine(colors.ink, Offset(0f, size.height - 1.dp.toPx()),
+                                Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = label,
-                        color = fg,
-                        fontFamily = InterFontFamily,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(bg)
-                            .border(1.dp, border, RoundedCornerShape(99.dp))
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                    Text(label, color = ink, fontFamily = InterFontFamily, fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(vertical = 10.dp))
                 }
             }
         }
         HairlineRule()
     }
+}
+
+@Composable
+fun SideNav(selected: MainTab, onSelect: (MainTab) -> Unit) {
+    val colors = LowstreamThemeTokens.colors
+    Column(Modifier.fillMaxHeight().widthIn(min = 80.dp, max = 112.dp).selectableGroup().padding(top = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        MainTab.entries.forEach { tab ->
+            val active = selected == tab
+            val color = if (active) colors.ink else colors.muted
+            Column(
+                Modifier.fillMaxWidth().selectable(active, role = Role.Tab) { onSelect(tab) }.padding(vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                LowIcon(tab.icon(), null, tint = color, filled = active)
+                Text(tab.label, color = color, fontFamily = InterFontFamily, fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
+    Box(Modifier.width(1.dp).fillMaxHeight().background(colors.rule))
+}
+
+private fun MainTab.icon() = when (this) {
+    MainTab.FEED -> IconKind.HOME
+    MainTab.SEARCH -> IconKind.SEARCH
+    MainTab.SAVED -> IconKind.BOOKMARK
 }
 
 @Composable
@@ -180,7 +194,6 @@ fun BottomNav(
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
-    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(
         modifier = modifier
@@ -191,26 +204,18 @@ fun BottomNav(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = maxOf(navInset, 12.dp)),
+                .selectableGroup().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             MainTab.entries.forEach { tab ->
                 val isSelected = tab == selectedTab
                 val tint = if (isSelected) colors.ink else colors.muted
-                val iconKind = when (tab) {
-                    MainTab.FEED -> IconKind.HOME
-                    MainTab.SEARCH -> IconKind.SEARCH
-                    MainTab.SAVED -> IconKind.BOOKMARK
-                }
+                val iconKind = tab.icon()
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .sizeIn(minHeight = 48.dp)
-                        .clickable(role = Role.Tab) { onSelect(tab) }
-                        .semantics {
-                            selected = isSelected
-                            stateDescription = if (isSelected) "Selected" else "Not selected"
-                        }
+                        .selectable(isSelected, role = Role.Tab) { onSelect(tab) }
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -370,10 +375,8 @@ fun LowstreamToggle(
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
-            .semantics {
-                stateDescription = if (checked) "$label On" else "$label Off"
-            },
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -402,53 +405,7 @@ fun SegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LowstreamThemeTokens.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .border(1.dp, colors.ink, RoundedCornerShape(4.dp)),
-    ) {
-        options.forEachIndexed { idx, label ->
-            val isSelected = idx == selectedIndex
-            val bg by animateColorAsState(if (isSelected) colors.ink else colors.surface, tween(200), label = "segBg")
-            val fg by animateColorAsState(if (isSelected) colors.surface else colors.ink, tween(200), label = "segFg")
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minHeight = 48.dp)
-                    .background(bg)
-                    .clickable(role = Role.Tab) { onSelect(idx) }
-                    .semantics {
-                        selected = isSelected
-                        stateDescription = if (isSelected) "Selected" else "Not selected"
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (idx > 0) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(24.dp)
-                            .background(colors.rule),
-                    )
-                }
-                Text(
-                    text = label,
-                    color = fg,
-                    fontFamily = InterFontFamily,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
-                )
-            }
-        }
-    }
+    ChipRow(options, options.getOrNull(selectedIndex).orEmpty(), { onSelect(options.indexOf(it)) }, modifier)
 }
 
 @Composable
@@ -490,8 +447,9 @@ fun EmptyState(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.ink)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .clickable(role = Role.Button, onClick = onAction)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             )
         }
     }

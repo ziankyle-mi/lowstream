@@ -5,22 +5,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.lowstream.app.model.DownloadItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.Formatters
-import dev.lowstream.app.model.VideoItem
 import dev.lowstream.app.ui.components.EmptyState
 import dev.lowstream.app.ui.components.HairlineRule
 import dev.lowstream.app.ui.components.IconKind
@@ -37,7 +32,8 @@ fun DownloadsScreen(
     offlineBytes: Long,
     freeBytes: Long,
     onBack: () -> Unit,
-    onPlay: (VideoItem) -> Unit,
+    onPlay: (DownloadItem) -> Unit,
+    onRetry: (DownloadItem) -> Unit,
     onDelete: (DownloadItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
@@ -50,22 +46,29 @@ fun DownloadsScreen(
         if (downloads.isEmpty()) {
             EmptyState(
                 title = "No offline files",
-                subtitle = "Tap Download inside any player to save videos or audio for airplane mode.",
+                subtitle = "Use Download in the player to save video or audio.",
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                item { SectionLabel("Downloaded Videos (${downloads.size})", uppercase = false) }
+                item { SectionLabel("Files (${downloads.size})", uppercase = false) }
                 items(downloads, key = { it.video.id }) { dl ->
                     val statusMeta = when (dl.status) {
                         DownloadStatus.DOWNLOADING -> "Downloading ${(dl.progress * 100).toInt()}%"
                         DownloadStatus.QUEUED -> "Queued"
-                        DownloadStatus.FAILED -> "Failed"
+                        DownloadStatus.FAILED -> "Download failed · Retry"
                         DownloadStatus.COMPLETED -> "${dl.qualityLabel} · ${Formatters.bytes(dl.sizeBytes)} · ${Formatters.duration(dl.video.durationSec)}"
                     }
                     VideoRow(
                         video = dl.video,
                         subtitleOverride = statusMeta,
-                        onClick = { if (dl.status == DownloadStatus.COMPLETED) onPlay(dl.video) },
+                        enabled = dl.status == DownloadStatus.COMPLETED || dl.status == DownloadStatus.FAILED,
+                        onClick = {
+                            when (dl.status) {
+                                DownloadStatus.COMPLETED -> onPlay(dl)
+                                DownloadStatus.FAILED -> onRetry(dl)
+                                else -> Unit
+                            }
+                        },
                         trailing = {
                             Box(
                                 modifier = Modifier
@@ -75,7 +78,7 @@ fun DownloadsScreen(
                             ) {
                                 LowIcon(
                                     kind = IconKind.CLOSE,
-                                    contentDescription = "Remove ${dl.video.title}",
+                                    contentDescription = if (dl.status == DownloadStatus.DOWNLOADING || dl.status == DownloadStatus.QUEUED) "Cancel download" else "Remove ${dl.video.title}",
                                     size = 18.dp,
                                     tint = colors.muted,
                                 )

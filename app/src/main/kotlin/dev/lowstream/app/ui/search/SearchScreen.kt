@@ -22,12 +22,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -37,6 +43,8 @@ import dev.lowstream.app.model.ChannelItem
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.SearchFilter
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.ui.BrowseState
+import dev.lowstream.app.ui.MoreResults
 import dev.lowstream.app.ui.components.ChannelAvatar
 import dev.lowstream.app.ui.components.ChipRow
 import dev.lowstream.app.ui.components.EmptyState
@@ -52,10 +60,8 @@ import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 fun SearchScreen(
     query: String,
     filter: SearchFilter,
-    videos: List<VideoItem>,
-    channels: List<ChannelItem>,
-    isLoading: Boolean,
-    error: String?,
+    state: BrowseState,
+    onQueue: (VideoItem) -> Unit,
     hasSearched: Boolean,
     onQueryChange: (String) -> Unit,
     onFilterChange: (SearchFilter) -> Unit,
@@ -64,7 +70,11 @@ fun SearchScreen(
     onChannelClick: (ChannelItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val videos = state.results.videos
+    val channels = state.results.channels
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
         // Search input matching reference 02 panel 1
@@ -106,14 +116,18 @@ fun SearchScreen(
                             onSubmitSearch()
                         },
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Search videos or channels" },
                 )
             }
             if (query.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(role = Role.Button) { onQueryChange("") },
+                        .clickable(role = Role.Button) {
+                            onQueryChange("")
+                            focus.requestFocus()
+                            keyboard?.show()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     LowIcon(IconKind.CLOSE, contentDescription = "Clear search", size = 18.dp, tint = colors.muted)
@@ -130,37 +144,33 @@ fun SearchScreen(
         )
 
         when {
-            isLoading -> {
+            state.loading && state.results.next == null -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     item { SkeletonRows(count = 5) }
                 }
             }
-            error != null -> {
+            state.failed && state.results.next == null -> {
                 EmptyState(
                     title = "Search failed",
-                    subtitle = error,
+                    subtitle = "Check your connection and try again.",
                     actionLabel = "Retry",
                     onAction = onSubmitSearch,
                 )
             }
-            !hasSearched -> {
-                EmptyState(
-                    title = "Quiet search",
-                    subtitle = "No tracking, no account. Type a query to search YouTube directly.",
-                )
-            }
+            !hasSearched -> Unit
             filter == SearchFilter.CHANNELS -> {
-                if (channels.isEmpty()) {
+                if (channels.isEmpty() && state.results.next == null) {
                     EmptyState("No channels found", "Try a different name or switch to Videos.")
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(channels, key = { it.url }) { ch ->
                             ChannelRow(channel = ch, onClick = { onChannelClick(ch) })
                         }
+                        item { MoreResults(state) }
                     }
                 }
             }
-            videos.isEmpty() -> {
+            videos.isEmpty() && state.results.next == null -> {
                 EmptyState("No videos found", "Try broader keywords or turn off Long-form.")
             }
             else -> {
@@ -168,6 +178,7 @@ fun SearchScreen(
                     items(videos, key = { it.id }) { v ->
                         VideoRow(
                             video = v,
+                            onQueue = { onQueue(v) },
                             subtitleOverride = listOfNotNull(
                                 v.channelName.takeIf { it.isNotBlank() },
                                 listOfNotNull(
@@ -178,6 +189,7 @@ fun SearchScreen(
                             onClick = { onVideoClick(v) },
                         )
                     }
+                    item { MoreResults(state) }
                 }
             }
         }

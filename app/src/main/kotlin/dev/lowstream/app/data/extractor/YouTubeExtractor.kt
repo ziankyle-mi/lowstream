@@ -10,11 +10,12 @@ import dev.lowstream.app.model.StreamDetails
 import dev.lowstream.app.model.StreamOption
 import dev.lowstream.app.model.SubtitleOption
 import dev.lowstream.app.model.VideoItem
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
-import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
@@ -23,11 +24,23 @@ import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import java.util.concurrent.atomic.AtomicBoolean
+
+data class Results(
+    val videos: List<VideoItem> = emptyList(),
+    val channels: List<ChannelItem> = emptyList(),
+    val next: (suspend () -> Results)? = null,
+) {
+    fun append(page: Results) = Results(
+        (videos + page.videos).distinctBy { it.id },
+        (channels + page.channels).distinctBy { it.url },
+        page.next,
+    )
+}
 
 class YouTubeExtractor(downloader: OkHttpDownloader) {
     private val initialized = AtomicBoolean(false)
@@ -40,30 +53,48 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
 
     private val service get() = ServiceList.YouTube
 
-    suspend fun search(query: String, filter: SearchFilter): Pair<List<VideoItem>, List<ChannelItem>> =
+    suspend fun search(query: String, filter: SearchFilter, page: Page? = null): Results =
         withContext(Dispatchers.IO) {
-            val contentFilter = when (filter) {
-                SearchFilter.CHANNELS -> listOf("channels")
-                SearchFilter.VIDEOS, SearchFilter.LONG_FORM -> listOf("videos")
+            val type = if (filter == SearchFilter.CHANNELS) "channels" else "videos"
+            val handler = service.searchQHFactory.fromQuery(query.trim(), listOf(type), "")
+            val (items, next) = if (page == null) {
+                val info = SearchInfo.getInfo(service, handler)
+                info.relatedItems to info.nextPage
+            } else {
+                val info = SearchInfo.getMoreItems(service, handler, page)
+                info.items to info.nextPage
             }
-            val handler = service.searchQHFactory.fromQuery(query.trim(), contentFilter, "")
-            val info = SearchInfo.getInfo(service, handler)
-            val videos = mutableListOf<VideoItem>()
-            val channels = mutableListOf<ChannelItem>()
+            Results(
+                videos = items.filterIsInstance<StreamInfoItem>().map { it.toVideoItem() }
+                    .filter { filter != SearchFilter.LONG_FORM || it.durationSec >= 900L }.distinctBy { it.id },
+                channels = items.filterIsInstance<ChannelInfoItem>().map { it.toChannelItem() }.distinctBy { it.url },
+                next = if (Page.isValid(next)) suspend { search(query, filter, next) } else null,
+            )
+        }
 
-            for (item in info.relatedItems) {
-                when (item) {
-                    is StreamInfoItem -> {
-                        val v = item.toVideoItem()
-                        if (filter != SearchFilter.LONG_FORM || v.durationSec >= 900L) {
-                            videos.add(v)
-                        }
-                    }
-                    is ChannelInfoItem -> channels.add(item.toChannelItem())
-                    else -> Unit
-                }
+    suspend fun playlist(url: String, page: Page? = null): Results = withContext(Dispatchers.IO) {
+        val (items, next) = if (page == null) {
+            val info = PlaylistInfo.getInfo(service, url)
+            info.relatedItems to info.nextPage
+        } else {
+            val info = PlaylistInfo.getMoreItems(service, url, page)
+            info.items to info.nextPage
+        }
+        Results(items.filterIsInstance<StreamInfoItem>().map { it.toVideoItem() }.distinctBy { it.id },
+            next = if (Page.isValid(next)) suspend { playlist(url, next) } else null)
+    }
+
+    private suspend fun channelVideos(tab: ListLinkHandler, page: Page? = null): Results =
+        withContext(Dispatchers.IO) {
+            val (items, next) = if (page == null) {
+                val info = ChannelTabInfo.getInfo(service, tab)
+                info.relatedItems to info.nextPage
+            } else {
+                val info = ChannelTabInfo.getMoreItems(service, tab, page)
+                info.items to info.nextPage
             }
-            videos to channels
+            Results(items.filterIsInstance<StreamInfoItem>().map { it.toVideoItem() }.distinctBy { it.id },
+                next = if (Page.isValid(next)) suspend { channelVideos(tab, next) } else null)
         }
 
     suspend fun feedForCategory(category: String): List<VideoItem> = withContext(Dispatchers.IO) {
@@ -91,7 +122,7 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
     }
 
     private suspend fun searchVideosOnly(query: String): List<VideoItem> =
-        search(query, SearchFilter.VIDEOS).first
+        search(query, SearchFilter.VIDEOS).videos
 
     suspend fun getStreamDetails(url: String): StreamDetails = withContext(Dispatchers.IO) {
         val info = StreamInfo.getInfo(service, url)
@@ -148,7 +179,8 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             }
 
         val subtitles = info.subtitles.orEmpty()
-            .filter { !it.content.isNullOrBlank() }
+            .filter { !it.content.isNullOrBlank() && it.format?.mimeType in setOf("application/ttml+xml", "text/vtt") }
+            .distinctBy { it.languageTag }
             .map { sub ->
                 SubtitleOption(
                     languageCode = sub.languageTag.orEmpty(),
@@ -184,7 +216,11 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
         )
     }
 
-    suspend fun getChannelDetails(channelUrl: String): Triple<ChannelItem, List<VideoItem>, List<PlaylistSummary>> =
+    suspend fun channelId(url: String): String = withContext(Dispatchers.IO) {
+        ChannelInfo.getInfo(service, url).id
+    }
+
+    suspend fun getChannelDetails(channelUrl: String): Triple<ChannelItem, Results, List<PlaylistSummary>> =
         withContext(Dispatchers.IO) {
             val info = ChannelInfo.getInfo(service, channelUrl)
             val channel = ChannelItem(
@@ -198,30 +234,23 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             )
 
             val tabs: List<ListLinkHandler> = info.tabs.orEmpty()
-            val videos = mutableListOf<VideoItem>()
+
             val playlists = mutableListOf<PlaylistSummary>()
 
             val videoTab = tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
-            if (videoTab != null) {
-                runCatching {
-                    val tabInfo = ChannelTabInfo.getInfo(service, videoTab)
-                    videos += tabInfo.relatedItems.filterIsInstance<StreamInfoItem>().map { it.toVideoItem() }
-                }
-            }
+            val videos = if (videoTab == null) Results() else channelVideos(videoTab)
 
             val playlistTab = tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.PLAYLISTS) }
             if (playlistTab != null) {
-                runCatching {
-                    val tabInfo = ChannelTabInfo.getInfo(service, playlistTab)
-                    playlists += tabInfo.relatedItems.filterIsInstance<PlaylistInfoItem>().map { p ->
-                        PlaylistSummary(
-                            id = p.url.hashCode().toUInt().toString(16),
-                            url = p.url,
-                            name = p.name.orEmpty(),
-                            thumbnailUrl = p.thumbnails.bestUrl(),
-                            streamCount = p.streamCount.coerceAtLeast(0L),
-                        )
-                    }
+                val tabInfo = ChannelTabInfo.getInfo(service, playlistTab)
+                playlists += tabInfo.relatedItems.filterIsInstance<PlaylistInfoItem>().map { p ->
+                    PlaylistSummary(
+                        id = p.url.hashCode().toUInt().toString(16),
+                        url = p.url,
+                        name = p.name.orEmpty(),
+                        thumbnailUrl = p.thumbnails.bestUrl(),
+                        streamCount = p.streamCount.coerceAtLeast(0L),
+                    )
                 }
             }
 
@@ -230,13 +259,11 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
 
     suspend fun getChannelLatestVideos(channelUrl: String, limit: Int = 6): List<VideoItem> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val info = ChannelInfo.getInfo(service, channelUrl)
-                val videoTab = info.tabs.orEmpty().firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
-                    ?: return@runCatching emptyList()
-                val tabInfo = ChannelTabInfo.getInfo(service, videoTab)
-                tabInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(limit).map { it.toVideoItem() }
-            }.getOrDefault(emptyList())
+            val info = ChannelInfo.getInfo(service, channelUrl)
+            val videoTab = info.tabs.orEmpty().firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
+                ?: return@withContext emptyList()
+            val tabInfo = ChannelTabInfo.getInfo(service, videoTab)
+            tabInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(limit).map { it.toVideoItem() }
         }
 
     private fun StreamInfoItem.toVideoItem(): VideoItem = VideoItem(

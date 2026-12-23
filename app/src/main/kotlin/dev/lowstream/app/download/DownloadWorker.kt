@@ -4,12 +4,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -18,11 +22,17 @@ import dev.lowstream.app.R
 import dev.lowstream.app.model.DownloadItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.VideoItem
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.Request
+import dev.lowstream.app.model.downloadSource
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 
 class DownloadWorker(
     appContext: Context,
@@ -38,116 +48,87 @@ class DownloadWorker(
         val videoId = inputData.getString(KEY_VIDEO_ID) ?: return@withContext Result.failure()
         val videoUrl = inputData.getString(KEY_VIDEO_URL) ?: return@withContext Result.failure()
         val title = inputData.getString(KEY_TITLE).orEmpty()
-        val channelName = inputData.getString(KEY_CHANNEL_NAME).orEmpty()
-        val channelUrl = inputData.getString(KEY_CHANNEL_URL).orEmpty()
-        val thumb = inputData.getString(KEY_THUMB).orEmpty()
-        val durationSec = inputData.getLong(KEY_DURATION, 0L)
         val audioOnly = inputData.getBoolean(KEY_AUDIO_ONLY, false)
         val quality = inputData.getString(KEY_QUALITY) ?: "1080p"
 
-        val video = VideoItem(
-            id = videoId,
-            url = videoUrl,
-            title = title,
-            channelName = channelName,
-            channelUrl = channelUrl,
-            thumbnailUrl = thumb,
-            durationSec = durationSec,
-        )
-
-        ensureChannel()
-        val notifId = videoId.hashCode()
-        setForeground(createForegroundInfo(notifId, title, 0, true))
-
-        repo.upsertDownload(
-            DownloadItem(
-                video = video,
-                localPath = "",
-                qualityLabel = if (audioOnly) "Audio" else quality,
-                isAudioOnly = audioOnly,
-                sizeBytes = 0L,
-                progress = 0f,
-                status = DownloadStatus.DOWNLOADING,
-                createdAt = System.currentTimeMillis(),
-            ),
-        )
-
-        val details = runCatching { extractor.getStreamDetails(videoUrl) }.getOrElse {
-            repo.updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.FAILED)
-            return@withContext Result.failure()
-        }
-
-        val targetHeight = quality.filter { it.isDigit() }.toIntOrNull() ?: 720
-        val downloadUrl = if (audioOnly) {
-            details.audioOptions.firstOrNull()?.url
-        } else {
-            val muxed = details.videoOptions.filter { !it.isVideoOnly }
-            muxed.filter { it.height <= targetHeight }.maxByOrNull { it.height }?.url
-                ?: muxed.firstOrNull()?.url
-                ?: details.audioOptions.firstOrNull()?.url
-        } ?: run {
-            repo.updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.FAILED)
-            return@withContext Result.failure()
-        }
-
-        val ext = if (audioOnly) "m4a" else "mp4"
-        val outDir = File(applicationContext.filesDir, "downloads").apply { mkdirs() }
-        val outFile = File(outDir, "$videoId.$ext")
-
-        runCatching {
-            val req = Request.Builder().url(downloadUrl).build()
-            okHttp.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body ?: error("Empty body")
+        val temp = pendingFile(applicationContext, id.toString())
+        val owner = temp.absolutePath
+        var finalFile: File? = null
+        var completed = false
+        try {
+            if (!repo.updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.DOWNLOADING, owner = owner)) {
+                return@withContext Result.failure()
+            }
+            ensureChannel()
+            val notifId = (videoId.hashCode() and Int.MAX_VALUE).coerceAtLeast(1)
+            setForeground(createForegroundInfo(notifId, title, 0, true))
+            val source = extractor.getStreamDetails(videoUrl).downloadSource(audioOnly, quality)
+                ?: error("No compatible download")
+            temp.parentFile?.mkdirs()
+            val out = File(temp.parentFile, "$id.${source.extension}")
+            finalFile = out
+            val request = Request.Builder().url(source.url).build()
+            okHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                val body = checkNotNull(response.body)
                 val total = body.contentLength()
-                var readTotal = 0L
-                var lastPct = -1
-
+                var count = 0L
+                var last = 0
                 body.byteStream().use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (!isStopped) {
+                    FileOutputStream(temp).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
-                            readTotal += n
-                            if (total > 0L) {
-                                val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
-                                if (pct != lastPct && pct % 2 == 0) {
-                                    lastPct = pct
+                            count += n
+                            if (total > 0) {
+                                val pct = (100 * count / total).toInt().coerceIn(0, 99)
+                                if (pct >= last + 2) {
+                                    last = pct
                                     setForeground(createForegroundInfo(notifId, title, pct, false))
-                                    repo.updateDownloadProgress(
-                                        videoId,
-                                        pct / 100f,
-                                        readTotal,
-                                        DownloadStatus.DOWNLOADING,
-                                        outFile.absolutePath,
-                                    )
+                                    check(repo.updateDownloadProgress(videoId, pct / 100f, count,
+                                        DownloadStatus.DOWNLOADING, owner = owner))
                                 }
                             }
                         }
                     }
                 }
-
-                if (isStopped) {
-                    outFile.delete()
-                    repo.updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.FAILED)
-                    return@withContext Result.failure()
-                }
-
-                repo.updateDownloadProgress(
-                    videoId = videoId,
-                    progress = 1f,
-                    sizeBytes = outFile.length(),
-                    status = DownloadStatus.COMPLETED,
-                    localPath = outFile.absolutePath,
-                )
+                if (count == 0L || (total >= 0 && count != total)) throw IOException("Incomplete download")
             }
-            Result.success()
-        }.getOrElse {
-            outFile.delete()
-            repo.updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.FAILED)
-            Result.failure()
+            verifyTracks(temp, audioOnly)
+            ensureActive()
+            withContext(NonCancellable) {
+                check(temp.renameTo(out))
+                completed = repo.updateDownloadProgress(videoId, 1f, out.length(), DownloadStatus.COMPLETED,
+                    out.absolutePath, source.label, owner)
+            }
+            if (completed) Result.success() else Result.failure()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val retry = e is IOException && runAttemptCount < 2
+            repo.updateDownloadProgress(videoId, 0f, 0L,
+                if (retry) DownloadStatus.QUEUED else DownloadStatus.FAILED, owner = owner)
+            if (retry) Result.retry() else Result.failure()
+        } finally {
+            temp.delete()
+            if (!completed) finalFile?.delete()
+        }
+    }
+
+    private fun verifyTracks(file: File, audioOnly: Boolean) {
+        val media = MediaExtractor()
+        try {
+            media.setDataSource(file.absolutePath)
+            val types = (0 until media.trackCount).map {
+                media.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty()
+            }
+            check(types.any { it.startsWith("audio/") })
+            check(audioOnly || types.any { it.startsWith("video/") })
+        } finally {
+            media.release()
         }
     }
 
@@ -168,17 +149,15 @@ class DownloadWorker(
     }
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = applicationContext.getSystemService(NotificationManager::class.java) ?: return
-            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
-                mgr.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        applicationContext.getString(R.string.download_channel_name),
-                        NotificationManager.IMPORTANCE_LOW,
-                    ).apply { setShowBadge(false) },
-                )
-            }
+        val mgr = applicationContext.getSystemService(NotificationManager::class.java) ?: return
+        if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+            mgr.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    applicationContext.getString(R.string.download_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply { setShowBadge(false) },
+            )
         }
     }
 
@@ -187,36 +166,47 @@ class DownloadWorker(
         private const val KEY_VIDEO_ID = "video_id"
         private const val KEY_VIDEO_URL = "video_url"
         private const val KEY_TITLE = "title"
-        private const val KEY_CHANNEL_NAME = "channel_name"
-        private const val KEY_CHANNEL_URL = "channel_url"
-        private const val KEY_THUMB = "thumb"
-        private const val KEY_DURATION = "duration"
         private const val KEY_AUDIO_ONLY = "audio_only"
         private const val KEY_QUALITY = "quality"
 
-        fun enqueue(context: Context, video: VideoItem, audioOnly: Boolean, quality: String) {
+        private fun pendingFile(context: Context, id: String) = File(context.filesDir, "downloads/$id.part")
+
+        suspend fun remove(context: Context, videoId: String) {
+            WorkManager.getInstance(context).cancelUniqueWork("download_$videoId").result.await()
+            (context.applicationContext as LowstreamApp).container.repo.deleteDownload(videoId)
+        }
+
+        suspend fun enqueue(context: Context, video: VideoItem, audioOnly: Boolean, quality: String) {
+            val repo = (context.applicationContext as LowstreamApp).container.repo
+            repo.awaitReady()
+            val current = repo.downloads.value.firstOrNull { it.video.id == video.id }
+            if (current != null && current.status != DownloadStatus.FAILED) return
             val data = Data.Builder()
                 .putString(KEY_VIDEO_ID, video.id)
                 .putString(KEY_VIDEO_URL, video.url)
-                .putString(KEY_TITLE, video.title)
-                .putString(KEY_CHANNEL_NAME, video.channelName)
-                .putString(KEY_CHANNEL_URL, video.channelUrl)
-                .putString(KEY_THUMB, video.thumbnailUrl)
-                .putLong(KEY_DURATION, video.durationSec)
+                .putString(KEY_TITLE, video.title.take(250))
                 .putBoolean(KEY_AUDIO_ONLY, audioOnly)
                 .putString(KEY_QUALITY, quality)
                 .build()
 
             val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setInputData(data)
                 .addTag("dl_${video.id}")
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "download_${video.id}",
-                ExistingWorkPolicy.KEEP,
-                request,
-            )
+            val owner = pendingFile(context, request.id.toString()).absolutePath
+            repo.upsertDownload(DownloadItem(video, owner, if (audioOnly) "Audio" else quality, audioOnly,
+                0L, 0f, DownloadStatus.QUEUED, System.currentTimeMillis()))
+            try {
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    "download_${video.id}", ExistingWorkPolicy.REPLACE, request,
+                ).result.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repo.updateDownloadProgress(video.id, 0f, 0L, DownloadStatus.FAILED, owner = owner)
+            }
         }
     }
 }

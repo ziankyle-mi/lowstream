@@ -3,11 +3,14 @@ package dev.lowstream.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,12 +40,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,7 +82,7 @@ fun DurationBadge(
         text = Formatters.duration(durationSec),
         color = colors.badgeInk,
         fontFamily = JetBrainsMonoFamily,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         modifier = modifier
             .clip(RoundedCornerShape(3.dp))
             .background(colors.badgeScrim)
@@ -82,13 +94,14 @@ fun DurationBadge(
 fun HeroItem(
     video: VideoItem,
     onClick: () -> Unit,
+    onQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick),
+            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onQueue, onLongClickLabel = "Add to queue"),
     ) {
         Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
             Box(
@@ -100,7 +113,7 @@ fun HeroItem(
             ) {
                 AsyncImage(
                     model = video.thumbnailUrl,
-                    contentDescription = video.title,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -139,61 +152,68 @@ fun VideoRow(
     onClick: () -> Unit,
     subtitleOverride: String? = null,
     showDivider: Boolean = true,
+    enabled: Boolean = true,
+    onQueue: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier.fillMaxWidth().combinedClickable(
+            enabled = enabled, role = Role.Button, onClick = onClick, onLongClick = onQueue,
+            onLongClickLabel = if (onQueue != null) "Add to queue" else null,
+        ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 370.dp || LocalDensity.current.fontScale > 1.3f
+            val thumbWidth = if (compact || trailing != null) (maxWidth * .29f).coerceAtMost(120.dp) else 150.dp
+            Row(
                 modifier = Modifier
-                    .width(150.dp)
-                    .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(colors.soft),
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compact) 16.dp else 22.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Top,
             ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                DurationBadge(
-                    durationSec = video.durationSec,
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = video.title,
-                    color = colors.ink,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = subtitleOverride ?: buildCompactMetaLine(video),
-                    color = colors.muted,
-                    fontFamily = InterFontFamily,
-                    fontSize = 13.sp,
-                )
-            }
-            if (trailing != null) {
-                trailing()
+                        .width(thumbWidth)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.soft),
+                ) {
+                    AsyncImage(
+                        model = video.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    DurationBadge(
+                        durationSec = video.durationSec,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = video.title,
+                        color = colors.ink,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = subtitleOverride ?: buildCompactMetaLine(video),
+                        color = colors.muted,
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                    )
+                }
+                if (trailing != null) {
+                    trailing()
+                }
             }
         }
         if (showDivider) {
@@ -371,7 +391,7 @@ fun MiniPlayer(
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragEnd = {
-                        if (kotlin.math.abs(dragX) > 180f) onClose()
+                        if (kotlin.math.abs(dragX) > 72.dp.toPx()) onClose()
                         dragX = 0f
                     },
                     onDragCancel = { dragX = 0f },
@@ -451,6 +471,7 @@ fun LowstreamSeekBar(
     onSeek: (Long) -> Unit,
     showInlineTime: Boolean = true,
     modifier: Modifier = Modifier,
+    onDrag: (Boolean) -> Unit = {},
 ) {
     val colors = LowstreamThemeTokens.colors
     val haptics = LocalHapticFeedback.current
@@ -465,8 +486,24 @@ fun LowstreamSeekBar(
     val trackMod = Modifier
         .height(48.dp)
         .semantics {
+            progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+            if (durationMs > 0) setProgress { value ->
+                onSeek((value.coerceIn(0f, 1f) * safeDur).toLong())
+                true
+            }
             contentDescription = "Playback position ${Formatters.spokenDurationMs(displayPosMs)} of ${Formatters.spokenDurationMs(durationMs)}"
         }
+        .onKeyEvent {
+            if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
+            val delta = when (it.key) {
+                Key.DirectionLeft -> -10_000L
+                Key.DirectionRight -> 10_000L
+                else -> return@onKeyEvent false
+            }
+            onSeek((positionMs + delta).coerceIn(0L, safeDur))
+            true
+        }
+        .focusable(enabled = durationMs > 0)
         .pointerInput(safeDur, chapters) {
             detectTapGestures { offset ->
                 val f = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -477,15 +514,18 @@ fun LowstreamSeekBar(
             detectHorizontalDragGestures(
                 onDragStart = { offset ->
                     isDragging = true
+                    onDrag(true)
                     dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                 },
                 onDragEnd = {
                     onSeek((dragFraction * safeDur).toLong())
                     isDragging = false
+                    onDrag(false)
                     lastChapterHit = -1
                 },
                 onDragCancel = {
                     isDragging = false
+                    onDrag(false)
                     lastChapterHit = -1
                 },
                 onHorizontalDrag = { change, _ ->
@@ -502,7 +542,7 @@ fun LowstreamSeekBar(
             )
         }
 
-    if (showInlineTime) {
+    if (showInlineTime && LocalDensity.current.fontScale <= 1.4f) {
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -510,7 +550,7 @@ fun LowstreamSeekBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SeekCanvas(fraction = fraction, ruleColor = colors.rule, inkColor = colors.ink, modifier = Modifier.weight(1f).then(trackMod))
+            SeekCanvas(fraction = fraction, ruleColor = colors.muted, inkColor = colors.ink, modifier = Modifier.weight(1f).then(trackMod))
             Text(
                 text = "${Formatters.durationMs(displayPosMs)} / ${Formatters.durationMs(durationMs)}",
                 color = colors.ink,
@@ -520,7 +560,7 @@ fun LowstreamSeekBar(
         }
     } else {
         Column(modifier = modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
-            SeekCanvas(fraction = fraction, ruleColor = colors.rule, inkColor = colors.ink, modifier = Modifier.fillMaxWidth().then(trackMod))
+            SeekCanvas(fraction = fraction, ruleColor = colors.muted, inkColor = colors.ink, modifier = Modifier.fillMaxWidth().then(trackMod))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(Formatters.durationMs(displayPosMs), color = colors.muted, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
                 Text(Formatters.durationMs(durationMs), color = colors.muted, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)

@@ -4,11 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist architectural hairline play mark + horizontal horizon rules -->
     <path
-        android:fillColor="#161614"
-        android:pathData="M34,39h40v3.5h-40zM34,52.25h40v3.5h-40zM34,65.5h28v3.5h-28z" />
-    <path
-        android:fillColor="#161614"
-        android:pathData="M67,63.2l8,4.05l-8,4.05z" />
+        android:fillColor="#ECEAE3"
+        android:pathData="M37,35H45V65H73V73H37Z M48,35L73,48.5L48,62Z" />
 </vector>

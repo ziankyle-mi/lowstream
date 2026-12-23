@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -18,13 +19,13 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import dev.lowstream.app.playback.PlayerService
 import dev.lowstream.app.ui.AppRoot
-import dev.lowstream.app.ui.PlayerOverlay
 import dev.lowstream.app.ui.theme.LowstreamTheme
 
 class MainActivity : ComponentActivity() {
 
     private var externalUrl by mutableStateOf<String?>(null)
-    private var launchOverlay by mutableStateOf(PlayerOverlay.COLLAPSED)
+    private var openPlayer by mutableStateOf(false)
+    private var inPip by mutableStateOf(false)
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -43,7 +44,9 @@ class MainActivity : ComponentActivity() {
                 AppRoot(
                     container = container,
                     onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
-                    initialOverlay = launchOverlay,
+                    inPip = inPip,
+                    openPlayer = openPlayer,
+                    onPlayerOpened = { openPlayer = false },
                     externalVideoUrl = externalUrl,
                     onExternalVideoConsumed = { externalUrl = null },
                 )
@@ -59,7 +62,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.getBooleanExtra(PlayerService.EXTRA_OPEN_PLAYER, false)) {
-            launchOverlay = PlayerOverlay.VIDEO
+            openPlayer = true
         }
         val data = intent.dataString
         if (intent.action == Intent.ACTION_VIEW && !data.isNullOrBlank()) {
@@ -67,11 +70,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val container = (application as LowstreamApp).container
         val st = container.playback.state.value
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && st.isPlaying && !st.audioOnly) {
+        if (st.isPlaying && !st.audioOnly && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             runCatching {
                 enterPictureInPictureMode(
                     PictureInPictureParams.Builder()
@@ -84,7 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && !isInPictureInPictureMode) {
             val container = (application as LowstreamApp).container
             container.playback.onAppBackgrounded()
         }

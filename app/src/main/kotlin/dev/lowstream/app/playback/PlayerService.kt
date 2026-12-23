@@ -4,7 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -15,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
@@ -65,6 +65,7 @@ class PlayerService : MediaSessionService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ): MediaSession.ConnectionResult {
+                if (controller.uid != applicationInfo.uid) return super.onConnect(session, controller)
                 val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                     .add(SessionCommand(CMD_SET_MERGED_SOURCE, Bundle.EMPTY))
                     .build()
@@ -79,7 +80,7 @@ class PlayerService : MediaSessionService() {
                 customCommand: SessionCommand,
                 args: Bundle,
             ): ListenableFuture<SessionResult> {
-                if (customCommand.customAction == CMD_SET_MERGED_SOURCE) {
+                if (controller.uid == applicationInfo.uid && customCommand.customAction == CMD_SET_MERGED_SOURCE) {
                     val videoUrl = args.getString(KEY_VIDEO_URL).orEmpty()
                     val audioUrl = args.getString(KEY_AUDIO_URL).orEmpty()
                     val startMs = args.getLong(KEY_START_MS, 0L)
@@ -102,14 +103,18 @@ class PlayerService : MediaSessionService() {
                         .setAllowCrossProtocolRedirects(true)
                     val sourceFactory = DefaultDataSource.Factory(this@PlayerService, httpFactory)
 
-                    val videoSource = ProgressiveMediaSource.Factory(sourceFactory)
-                        .createMediaSource(MediaItem.Builder().setUri(videoUrl).setMediaMetadata(metadata).build())
+                    val item = MediaItem.Builder().setUri(videoUrl).setMediaMetadata(metadata)
+                        .setMediaId(args.getString("mediaId").orEmpty())
+                    args.getString("caption")?.let { url ->
+                        item.setSubtitleConfigurations(listOf(mediaCaption(url, args.getString("language").orEmpty(), args.getString("captionType").orEmpty())))
+                    }
+                    val videoSource = DefaultMediaSourceFactory(sourceFactory).createMediaSource(item.build())
                     val audioSource = ProgressiveMediaSource.Factory(sourceFactory)
                         .createMediaSource(MediaItem.fromUri(audioUrl))
 
                     player.setMediaSource(MergingMediaSource(videoSource, audioSource), startMs)
                     player.prepare()
-                    player.playWhenReady = true
+                    player.playWhenReady = args.getBoolean("resume", true)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)
@@ -141,17 +146,15 @@ class PlayerService : MediaSessionService() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = getSystemService(NotificationManager::class.java) ?: return
-            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
-                mgr.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        getString(R.string.playback_channel_name),
-                        NotificationManager.IMPORTANCE_LOW,
-                    ).apply { setShowBadge(false) },
-                )
-            }
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+            mgr.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.playback_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply { setShowBadge(false) },
+            )
         }
     }
 

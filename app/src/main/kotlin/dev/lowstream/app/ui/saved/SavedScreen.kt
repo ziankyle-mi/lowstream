@@ -57,7 +57,7 @@ fun SavedScreen(
 
             NavRow(
                 title = "Downloads",
-                subtitle = "$downloadsCount ${if (downloadsCount == 1) "video" else "videos"}",
+                subtitle = "$downloadsCount ${if (downloadsCount == 1) "file" else "files"}",
                 onClick = onOpenDownloads,
             )
             NavRow(

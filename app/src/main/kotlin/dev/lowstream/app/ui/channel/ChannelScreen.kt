@@ -22,7 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +37,10 @@ import dev.lowstream.app.model.ChannelItem
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.PlaylistSummary
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.ui.BrowseState
+import dev.lowstream.app.ui.MoreResults
 import dev.lowstream.app.ui.components.ChannelAvatar
+import dev.lowstream.app.ui.components.ChipRow
 import dev.lowstream.app.ui.components.EmptyState
 import dev.lowstream.app.ui.components.HairlineRule
 import dev.lowstream.app.ui.components.IconKind
@@ -52,17 +55,20 @@ import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 @Composable
 fun ChannelScreen(
     channel: ChannelItem,
-    videos: List<VideoItem>,
+    state: BrowseState,
+    onRetry: () -> Unit,
+    onPlaylist: (PlaylistSummary) -> Unit,
+    onQueue: (VideoItem) -> Unit,
     playlists: List<PlaylistSummary>,
     isSubscribed: Boolean,
-    isLoading: Boolean,
     onBack: () -> Unit,
     onSearchClick: () -> Unit,
     onToggleSubscribe: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val videos = state.results.videos
+    var selectedTab by rememberSaveable(channel.url) { mutableIntStateOf(0) }
     val tabs = listOf("Videos", "Playlists", "About")
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
@@ -111,7 +117,7 @@ fun ChannelScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (isSubscribed) "✓ Subscribed" else "Subscribe",
+                    text = if (isSubscribed) "Subscribed" else "Subscribe",
                     color = if (isSubscribed) colors.surface else colors.ink,
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
@@ -125,41 +131,18 @@ fun ChannelScreen(
             }
         }
 
-        // Underline tab bar
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            tabs.forEachIndexed { idx, label ->
-                val active = idx == selectedTab
-                Column(
-                    modifier = Modifier
-                        .sizeIn(minHeight = 48.dp)
-                        .clickable(role = Role.Tab) { selectedTab = idx },
-                    verticalArrangement = Arrangement.Bottom,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (active) colors.ink else colors.muted,
-                        fontFamily = InterFontFamily,
-                        fontSize = 14.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(bottom = 10.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(2.dp)
-                            .background(if (active) colors.ink else colors.surface),
-                    )
-                }
-            }
-        }
-        HairlineRule()
-
+        ChipRow(tabs, tabs[selectedTab], { selectedTab = tabs.indexOf(it) })
         when {
-            isLoading && videos.isEmpty() -> LazyColumn { item { SkeletonRows(4) } }
+            state.failed && state.results.next == null ->
+                EmptyState("Channel unavailable", "Check your connection and try again.", "Retry", onRetry)
+            state.loading && state.results.next == null -> LazyColumn { item { SkeletonRows(4) } }
             selectedTab == 0 -> {
-                if (videos.isEmpty()) EmptyState("No videos", "This channel has no public videos available.")
+                if (videos.isEmpty() && state.results.next == null) EmptyState("No videos", "This channel has no public videos available.")
                 else LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(videos, key = { it.id }) { v -> VideoRow(video = v, onClick = { onVideoClick(v) }) }
+                    items(videos, key = { it.id }) { v ->
+                        VideoRow(video = v, onClick = { onVideoClick(v) }, onQueue = { onQueue(v) })
+                    }
+                    item { MoreResults(state) }
                 }
             }
             selectedTab == 1 -> {
@@ -167,7 +150,8 @@ fun ChannelScreen(
                 else LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(playlists, key = { it.url }) { p ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onPlaylist(p) }
+                                .padding(horizontal = 22.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

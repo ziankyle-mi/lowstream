@@ -29,7 +29,7 @@ import dev.lowstream.app.ui.components.VideoRow
 import dev.lowstream.app.ui.theme.JetBrainsMonoFamily
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 
-val FeedCategories = listOf("All", "Subscriptions", "Architecture", "Design", "Essays", "Audio")
+val FeedCategories = listOf("All", "Architecture", "Design", "Essays", "Audio")
 
 @Composable
 fun FeedScreen(
@@ -39,7 +39,7 @@ fun FeedScreen(
     error: String?,
     isOnline: Boolean,
     onSelectCategory: (String) -> Unit,
-    onOpenSearch: () -> Unit,
+    onQueue: (VideoItem) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSubscriptions: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -52,17 +52,14 @@ fun FeedScreen(
         TopBar(
             title = "lowstream",
             actions = {
-                TopBarIconButton(IconKind.SEARCH, contentDescription = "Search", onClick = onOpenSearch)
+                TopBarIconButton(IconKind.SUBS, contentDescription = "Subscriptions", onClick = onOpenSubscriptions)
                 TopBarIconButton(IconKind.SETTINGS, contentDescription = "Settings", onClick = onOpenSettings)
             },
         )
         ChipRow(
             items = FeedCategories,
             selectedItem = selectedCategory,
-            onSelect = { cat ->
-                if (cat == "Subscriptions") onOpenSubscriptions()
-                else onSelectCategory(cat)
-            },
+            onSelect = onSelectCategory,
         )
 
         if (!isOnline) {
@@ -73,12 +70,12 @@ fun FeedScreen(
                     .clickable(role = Role.Button, onClick = onOpenDownloads),
             ) {
                 Text(
-                    text = "OFFLINE — TAP TO OPEN DOWNLOADS",
+                    text = "Offline · Open downloads",
                     color = colors.ink,
                     fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     letterSpacing = 0.06.em,
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
                 )
                 HairlineRule()
             }
@@ -115,10 +112,10 @@ fun FeedScreen(
                 val rest = videos.drop(1)
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     item(key = "hero_${hero.id}") {
-                        HeroItem(video = hero, onClick = { onVideoClick(hero) })
+                        HeroItem(video = hero, onClick = { onVideoClick(hero) }, onQueue = { onQueue(hero) })
                     }
                     items(rest, key = { it.id }) { video ->
-                        VideoRow(video = video, onClick = { onVideoClick(video) })
+                        VideoRow(video = video, onClick = { onVideoClick(video) }, onQueue = { onQueue(video) })
                     }
                 }
             }

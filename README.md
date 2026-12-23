@@ -22,18 +22,27 @@ UI copy uses Inter (400 to 700) and timestamps, sizes, and section labels use Je
 
 ## Screens
 
-1. Feed (category chips, hero item, video list, offline banner)
-2. Search (`Videos`, `Channels`, `Long-form` filters)
-3. Subscriptions (channel strip, Today and This Week groups)
+1. Feed (category tabs, featured video, subscriptions shortcut, offline banner)
+2. Search (Videos, Channels and Long-form filters with paginated results)
+3. Subscriptions (channel strip and uploads grouped by local date)
 4. Channel (`Videos`, `Playlists`, `About`)
 5. Player (16:9 Media3 surface, seek bar with chapter haptics, speed/quality/audio-only/download/save strip, immersive landscape fullscreen, PiP)
-6. Playback settings sheet
+6. Playback settings (speed, available quality, TTML or WebVTT captions when provided)
 7. Audio player (grayscale art with crop marks, 10s skip, timestamp bookmarking, Up Next peek)
-8. Up Next queue (reorder and remove)
+8. Up Next queue (reorder, remove and remaining time)
 9. Saved (recent history strip with progress rules, Downloads, Watch Later, Playlists, Audio Bookmarks, storage bar)
 10. Downloads (offline playback list)
 11. Settings (quality, background audio, SponsorBlock toggle, theme, OPML export, cache clear)
 12. Lock-screen and notification media controls
+
+## Using lowstream
+
+- Tap the video to reveal playback controls. Tap the speed label to change playback settings.
+- Choose **Save** to use Watch Later or a local playlist. Enter a new name to create a playlist and save the current video in one step.
+- While something is playing, hold a video in Feed, Search, Subscriptions or a channel to add it to Up Next.
+- For an audio download, open **Audio** first. Video downloads require a single file containing both video and sound. The download action appears only for supported formats. Offline resolution may be lower than streaming resolution.
+- In Downloads, tap a failed item to retry or use the close button to cancel an active download or remove a file.
+- Export subscriptions through Android’s file picker. Resolving channel handles can require a connection.
 
 ## Stack and Layout
 
@@ -67,7 +76,9 @@ Local storage uses Android's built-in `SQLiteOpenHelper` wrapped in `StateFlow` 
 Requires JDK 17+ and Android SDK 36.
 
 ```bash
-./gradlew assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+# With an emulator or test device connected
+./gradlew :app:connectedDebugAndroidTest
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -83,4 +94,5 @@ The original HTML/CSS mockup lives in `mockup/` (`mockup/index.html`, `mockup/st
 
 - YouTube changes break unofficial extractors periodically; update `newpipeExtractor` in `gradle/libs.versions.toml` when extraction fails.
 - Intended for personal sideloaded use.
-- Manual device checks still pending: TalkBack pass across all screens, 200% font scale, airplane-mode download playback, and signed release builds.
+- Device checks remain pending for TalkBack, 200% font scale, phone and tablet layouts, PiP, notification controls, live captions, airplane-mode playback and signed release builds.
+- The screenshots above predate the latest interface changes.

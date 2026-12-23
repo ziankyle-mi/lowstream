@@ -10,12 +10,15 @@ import dev.lowstream.app.model.DownloadItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.LocalPlaylist
 import dev.lowstream.app.model.VideoItem
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class LocalRepository(private val context: Context) {
     private val dbHelper = LowstreamDatabase(context)
@@ -38,9 +41,10 @@ class LocalRepository(private val context: Context) {
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
 
-    init {
-        refreshAllSync()
-    }
+    private val io = Dispatchers.IO.limitedParallelism(1)
+    private val initialRead = CoroutineScope(SupervisorJob() + io).launch { refreshAllSync() }
+
+    suspend fun awaitReady() = initialRead.join()
 
     private fun refreshAllSync() {
         val db = dbHelper.readableDatabase
@@ -52,7 +56,7 @@ class LocalRepository(private val context: Context) {
         _downloads.value = readDownloads(db)
     }
 
-    suspend fun toggleSubscription(channel: ChannelItem): Boolean = withContext(Dispatchers.IO) {
+    suspend fun toggleSubscription(channel: ChannelItem): Boolean = withContext(io) {
         val db = dbHelper.writableDatabase
         val existing = isSubscribedSync(channel.url)
         if (existing) {
@@ -85,7 +89,7 @@ class LocalRepository(private val context: Context) {
     }
 
     suspend fun recordHistory(video: VideoItem, positionMs: Long, durationMs: Long) =
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             val db = dbHelper.writableDatabase
             val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
             val cv = ContentValues().apply {
@@ -107,7 +111,7 @@ class LocalRepository(private val context: Context) {
             _history.value = readHistory(db)
         }
 
-    suspend fun toggleWatchLater(video: VideoItem): Boolean = withContext(Dispatchers.IO) {
+    suspend fun toggleWatchLater(video: VideoItem): Boolean = withContext(io) {
         val db = dbHelper.writableDatabase
         val saved = _watchLater.value.any { it.id == video.id }
         if (saved) {
@@ -133,7 +137,7 @@ class LocalRepository(private val context: Context) {
 
     fun isInWatchLater(videoId: String): Boolean = _watchLater.value.any { it.id == videoId }
 
-    suspend fun createPlaylist(name: String): Long = withContext(Dispatchers.IO) {
+    suspend fun createPlaylist(name: String): Long = withContext(io) {
         val clean = name.trim()
         if (clean.isEmpty()) return@withContext -1L
         val db = dbHelper.writableDatabase
@@ -146,7 +150,7 @@ class LocalRepository(private val context: Context) {
         id
     }
 
-    suspend fun addToPlaylist(playlistId: Long, video: VideoItem) = withContext(Dispatchers.IO) {
+    suspend fun addToPlaylist(playlistId: Long, video: VideoItem) = withContext(io) {
         val db = dbHelper.writableDatabase
         val cv = ContentValues().apply {
             put("playlist_id", playlistId)
@@ -157,13 +161,33 @@ class LocalRepository(private val context: Context) {
             put("channel_url", video.channelUrl)
             put("thumbnail_url", video.thumbnailUrl)
             put("duration_sec", video.durationSec)
-            put("position", System.currentTimeMillis().toInt())
+            put("position", System.currentTimeMillis())
         }
         db.insertWithOnConflict("playlist_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         _playlists.value = readPlaylists(db)
     }
 
-    suspend fun getPlaylistVideos(playlistId: Long): List<VideoItem> = withContext(Dispatchers.IO) {
+    suspend fun removeFromPlaylist(playlistId: Long, videoId: String) = withContext(io) {
+        val db = dbHelper.writableDatabase
+        db.delete("playlist_items", "playlist_id = ? AND video_id = ?", arrayOf(playlistId.toString(), videoId))
+        _playlists.value = readPlaylists(db)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long) = withContext(io) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val args = arrayOf(playlistId.toString())
+            db.delete("playlist_items", "playlist_id = ?", args)
+            db.delete("playlists", "id = ?", args)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        _playlists.value = readPlaylists(db)
+    }
+
+    suspend fun getPlaylistVideos(playlistId: Long): List<VideoItem> = withContext(io) {
         val db = dbHelper.readableDatabase
         val list = mutableListOf<VideoItem>()
         db.rawQuery(
@@ -188,7 +212,7 @@ class LocalRepository(private val context: Context) {
     }
 
     suspend fun addBookmark(video: VideoItem, positionMs: Long, note: String = "") =
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             val db = dbHelper.writableDatabase
             val cv = ContentValues().apply {
                 put("video_id", video.id)
@@ -206,13 +230,13 @@ class LocalRepository(private val context: Context) {
             _bookmarks.value = readBookmarks(db)
         }
 
-    suspend fun deleteBookmark(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteBookmark(id: Long) = withContext(io) {
         val db = dbHelper.writableDatabase
         db.delete("bookmarks", "id = ?", arrayOf(id.toString()))
         _bookmarks.value = readBookmarks(db)
     }
 
-    suspend fun upsertDownload(item: DownloadItem) = withContext(Dispatchers.IO) {
+    suspend fun upsertDownload(item: DownloadItem) = withContext(io) {
         val db = dbHelper.writableDatabase
         val cv = ContentValues().apply {
             put("video_id", item.video.id)
@@ -234,8 +258,8 @@ class LocalRepository(private val context: Context) {
         _downloads.value = readDownloads(db)
     }
 
-    suspend fun updateDownloadProgress(videoId: String, progress: Float, sizeBytes: Long, status: DownloadStatus, localPath: String? = null) =
-        withContext(Dispatchers.IO) {
+    suspend fun updateDownloadProgress(videoId: String, progress: Float, sizeBytes: Long, status: DownloadStatus, localPath: String? = null, quality: String? = null, owner: String? = null) =
+        withContext(io) {
             val db = dbHelper.writableDatabase
             val cv = ContentValues().apply {
                 put("progress", progress)
@@ -243,11 +267,14 @@ class LocalRepository(private val context: Context) {
                 put("status", status.name)
                 if (localPath != null) put("local_path", localPath)
             }
-            db.update("downloads", cv, "video_id = ?", arrayOf(videoId))
+            if (quality != null) cv.put("quality_label", quality)
+            val rows = if (owner == null) db.update("downloads", cv, "video_id = ?", arrayOf(videoId))
+                else db.update("downloads", cv, "video_id = ? AND local_path = ?", arrayOf(videoId, owner))
             _downloads.value = readDownloads(db)
+            rows > 0
         }
 
-    suspend fun deleteDownload(videoId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteDownload(videoId: String) = withContext(io) {
         val item = _downloads.value.firstOrNull { it.video.id == videoId }
         if (item != null && item.localPath.isNotBlank()) {
             runCatching { File(item.localPath).delete() }
@@ -257,11 +284,14 @@ class LocalRepository(private val context: Context) {
         _downloads.value = readDownloads(db)
     }
 
-    fun getDownloadedFilePath(videoId: String): String? {
-        val item = _downloads.value.firstOrNull { it.video.id == videoId && it.status == DownloadStatus.COMPLETED }
-            ?: return null
-        val file = File(item.localPath)
-        return if (file.exists() && file.length() > 0L) file.absolutePath else null
+    suspend fun localDownload(videoId: String): DownloadItem? = withContext(io) {
+        val item = _downloads.value.firstOrNull {
+            it.video.id == videoId && it.status == DownloadStatus.COMPLETED
+        } ?: return@withContext null
+        if (File(item.localPath).length() > 0) item else {
+            updateDownloadProgress(videoId, 0f, 0L, DownloadStatus.FAILED)
+            null
+        }
     }
 
     fun storageStats(): Pair<Long, Long> {
@@ -275,27 +305,9 @@ class LocalRepository(private val context: Context) {
         return usedOffline to freeBytes
     }
 
-    fun exportSubscriptionsOpml(): String {
-        val subs = _subscriptions.value
-        val sb = StringBuilder()
-        sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-        sb.appendLine("""<opml version="1.1">""")
-        sb.appendLine("""  <body>""")
-        sb.appendLine("""    <outline text="lowstream subscriptions" title="lowstream subscriptions">""")
-        for (ch in subs) {
-            val name = ch.name.escapeXml()
-            val url = ch.url.escapeXml()
-            sb.appendLine("""      <outline text="$name" title="$name" type="rss" xmlUrl="$url" htmlUrl="$url" />""")
-        }
-        sb.appendLine("""    </outline>""")
-        sb.appendLine("""  </body>""")
-        sb.appendLine("""</opml>""")
-        return sb.toString()
-    }
-
     fun cacheSizeBytes(): Long = directorySize(context.cacheDir)
 
-    suspend fun clearCache() = withContext(Dispatchers.IO) {
+    suspend fun clearCache() = withContext(io) {
         context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
@@ -462,9 +474,4 @@ class LocalRepository(private val context: Context) {
         return list
     }
 
-    private fun String.escapeXml(): String =
-        replace("&", "&amp;")
-            .replace("\"", "&quot;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
 }

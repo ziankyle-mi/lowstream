@@ -21,13 +21,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,7 +60,7 @@ fun WatchLaterScreen(
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
         TopBar(title = "Watch Later", isSubScreen = true, onBack = onBack)
         if (videos.isEmpty()) {
-            EmptyState("Watch Later is empty", "Tap Save inside the player to queue videos for later.")
+            EmptyState("Watch Later is empty", "Choose Save, then Watch Later.")
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(videos, key = { it.id }) { v ->
@@ -88,12 +90,13 @@ fun PlaylistsScreen(
     onBack: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onOpenPlaylist: (LocalPlaylist) -> Unit,
+    choosing: Boolean = false,
 ) {
     val colors = LowstreamThemeTokens.colors
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
-        TopBar(title = "Playlists", isSubScreen = true, onBack = onBack)
+        if (!choosing) TopBar(title = "Playlists", isSubScreen = true, onBack = onBack)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,7 +122,7 @@ fun PlaylistsScreen(
                     singleLine = true,
                     textStyle = TextStyle(color = colors.ink, fontFamily = InterFontFamily, fontSize = 14.sp),
                     cursorBrush = SolidColor(colors.ink),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "New playlist name" },
                 )
             }
             Text(
@@ -131,7 +134,8 @@ fun PlaylistsScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.ink)
-                    .clickable(role = Role.Button) {
+                    .sizeIn(minHeight = 48.dp, minWidth = 48.dp)
+                    .clickable(enabled = draft.isNotBlank() && playlists.none { it.name == draft.trim() }, role = Role.Button) {
                         if (draft.isNotBlank()) {
                             onCreatePlaylist(draft.trim())
                             draft = ""
@@ -141,8 +145,11 @@ fun PlaylistsScreen(
             )
         }
         HairlineRule()
+        if (playlists.any { it.name == draft.trim() }) {
+            Text("That name is already in use.", modifier = Modifier.padding(16.dp), color = colors.ink)
+        }
         if (playlists.isEmpty()) {
-            EmptyState("No playlists yet", "Create a local playlist above. Never synced to any cloud.")
+            EmptyState("No playlists yet", "Enter a name to create one.")
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(playlists, key = { it.id }) { pl ->

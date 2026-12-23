@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
@@ -20,13 +19,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.model.queueSecondsLeft
 import dev.lowstream.app.playback.PlaybackUiState
 import dev.lowstream.app.ui.components.EmptyState
 import dev.lowstream.app.ui.components.HairlineRule
@@ -48,6 +52,7 @@ fun UpNextScreen(
 ) {
     val colors = LowstreamThemeTokens.colors
     val queue = playback.queue
+    val seconds = queueSecondsLeft(queue, playback.activeVideo?.id, playback.positionMs)
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface).navigationBarsPadding()) {
         Row(
@@ -81,12 +86,12 @@ fun UpNextScreen(
         HairlineRule()
 
         if (queue.isEmpty()) {
-            EmptyState("Queue is empty", "Play any video to populate your Up Next queue.")
+            EmptyState("Queue is empty", "Hold a video to add it here.")
             return@Column
         }
 
         Text(
-            text = "${queue.size} ${if (queue.size == 1) "VIDEO" else "VIDEOS"} · ${Formatters.remainingTotal(queue)}",
+            text = "${queue.size} ${if (queue.size == 1) "VIDEO" else "VIDEOS"} · ${Formatters.remainingTime(seconds)}",
             color = colors.muted,
             fontFamily = JetBrainsMonoFamily,
             fontSize = 12.sp,
@@ -106,27 +111,20 @@ fun UpNextScreen(
                 VideoRow(
                     video = video,
                     subtitleOverride = sub,
+                    modifier = Modifier.semantics {
+                        customActions = buildList {
+                            if (idx > 0) add(CustomAccessibilityAction("Move up") { onMoveUp(idx); true })
+                            if (idx < queue.lastIndex) add(CustomAccessibilityAction("Move down") { onMoveDown(idx); true })
+                        }
+                    },
                     onClick = { onPlayItem(video) },
                     trailing = {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clickable(role = Role.Button) {
-                                        if (idx > 0) onMoveUp(idx) else onMoveDown(idx)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                LowIcon(
-                                    IconKind.DRAG_HANDLE,
-                                    contentDescription = if (idx > 0) "Move up" else "Move down",
-                                    size = 20.dp,
-                                    tint = colors.muted,
-                                )
-                            }
+                            if (idx > 0) MoveButton(up = true) { onMoveUp(idx) }
+                            if (idx < queue.lastIndex) MoveButton(up = false) { onMoveDown(idx) }
                             if (!isCurrent) {
                                 Box(
                                     modifier = Modifier
@@ -142,5 +140,14 @@ fun UpNextScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MoveButton(up: Boolean, move: () -> Unit) {
+    Box(Modifier.sizeIn(48.dp, 48.dp).clickable(role = Role.Button, onClick = move),
+        contentAlignment = Alignment.Center) {
+        LowIcon(IconKind.CHEVRON_DOWN, if (up) "Move up" else "Move down",
+            modifier = Modifier.rotate(if (up) 180f else 0f), size = 18.dp)
     }
 }

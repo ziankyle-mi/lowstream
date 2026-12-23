@@ -30,7 +30,7 @@ fun SettingsScreen(
     prefs: AppPrefs,
     cacheBytes: Long,
     onBack: () -> Unit,
-    onCycleQuality: () -> Unit,
+    onSelectQuality: (String) -> Unit,
     onBackgroundAudioChange: (Boolean) -> Unit,
     onSponsorBlockChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -46,22 +46,12 @@ fun SettingsScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
         ) {
-            SectionLabel("Playback")
+            SectionLabel("Preferred quality")
+            val qualities = (listOf("360p", "480p", "720p", "1080p", "1440p") + prefs.defaultQuality).distinct()
+            SegmentedControl(qualities, qualities.indexOf(prefs.defaultQuality), { onSelectQuality(qualities[it]) })
             SettingRow(
-                title = "Default Quality",
-                onClick = onCycleQuality,
-                trailing = {
-                    Text(
-                        text = prefs.defaultQuality,
-                        color = colors.muted,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 13.sp,
-                    )
-                },
-            )
-            SettingRow(
-                title = "Background Audio",
-                subtitle = "Keep audio playing when screen is off",
+                title = "Background audio",
+                subtitle = "Keep playing with the screen off",
                 trailing = {
                     LowstreamToggle(
                         checked = prefs.backgroundAudio,
@@ -71,46 +61,35 @@ fun SettingsScreen(
                 },
             )
             SettingRow(
-                title = "SponsorBlock Auto-Skip",
-                subtitle = "Skip sponsored segments",
+                title = "Skip segments",
+                subtitle = "Sponsors, intros and outros via SponsorBlock",
                 trailing = {
                     LowstreamToggle(
                         checked = prefs.sponsorBlockEnabled,
-                        label = "SponsorBlock Auto-Skip",
+                        label = "Skip segments",
                         onCheckedChange = onSponsorBlockChange,
                     )
                 },
             )
 
             SectionLabel("Appearance")
-            val themeOptions = listOf("Warm Archival Light", "Matte Dark Void")
-            val selectedThemeIdx = when (prefs.themeMode) {
-                ThemeMode.DARK -> 1
-                ThemeMode.LIGHT, ThemeMode.SYSTEM -> 0
-            }
             SegmentedControl(
-                options = themeOptions,
-                selectedIndex = selectedThemeIdx,
-                onSelect = { idx ->
-                    onThemeModeChange(if (idx == 1) ThemeMode.DARK else ThemeMode.LIGHT)
-                },
+                options = listOf("System", "Light", "Dark"),
+                selectedIndex = prefs.themeMode.ordinal,
+                onSelect = { onThemeModeChange(ThemeMode.entries[it]) },
             )
 
-            SectionLabel("Privacy & Data")
+            SectionLabel("Data")
             SettingRow(
-                title = "No-Account Mode",
-                subtitle = "Active · no ads, no account tracking",
-            )
-            SettingRow(
-                title = "Export Local Subscriptions",
-                subtitle = "Save as OPML file",
+                title = "Export subscriptions",
+                subtitle = "Save an OPML file",
                 onClick = onExportSubscriptions,
                 trailing = {
                     LowIcon(IconKind.CHEVRON_RIGHT, contentDescription = null, size = 16.dp, tint = colors.muted)
                 },
             )
             SettingRow(
-                title = "Clear Cache",
+                title = "Clear cache",
                 onClick = onClearCache,
                 trailing = {
                     Text(
