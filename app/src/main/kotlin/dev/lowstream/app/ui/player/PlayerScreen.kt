@@ -288,7 +288,12 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val subCount = playback.details?.subscriberCount ?: -1L
-                            val subLine = if (subCount >= 0L) Formatters.countShort(subCount) else if (playback.isOfflineFile) "Offline copy" else ""
+                            val subLine = when {
+                                subCount == 1L -> "1 subscriber"
+                                subCount > 1L -> "${Formatters.countShort(subCount)} subscribers"
+                                playback.isOfflineFile -> "Offline copy"
+                                else -> ""
+                            }
                             if (subLine.isNotBlank()) {
                                 Text(subLine, color = colors.muted, fontFamily = InterFontFamily, fontSize = 13.sp)
                             }

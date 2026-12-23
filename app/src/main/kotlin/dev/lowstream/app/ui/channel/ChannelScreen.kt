@@ -93,7 +93,10 @@ fun ChannelScreen(
                     fontWeight = FontWeight.Medium,
                 )
                 val meta = listOfNotNull(
-                    channel.subscriberCount.takeIf { it >= 0L }?.let(Formatters::countShort),
+                    channel.subscriberCount.takeIf { it >= 0L }?.let {
+                        val suffix = if (it == 1L) "subscriber" else "subscribers"
+                        "${Formatters.countShort(it)} $suffix"
+                    },
                     channel.videoCount.takeIf { it >= 0L }?.let { "${Formatters.countShort(it)} videos" },
                 ).joinToString(" · ")
                 if (meta.isNotBlank()) {
