@@ -1,0 +1,470 @@
+package dev.lowstream.app.data.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.os.StatFs
+import dev.lowstream.app.model.BookmarkItem
+import dev.lowstream.app.model.ChannelItem
+import dev.lowstream.app.model.DownloadItem
+import dev.lowstream.app.model.DownloadStatus
+import dev.lowstream.app.model.LocalPlaylist
+import dev.lowstream.app.model.VideoItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class LocalRepository(private val context: Context) {
+    private val dbHelper = LowstreamDatabase(context)
+
+    private val _subscriptions = MutableStateFlow<List<ChannelItem>>(emptyList())
+    val subscriptions: StateFlow<List<ChannelItem>> = _subscriptions.asStateFlow()
+
+    private val _history = MutableStateFlow<List<VideoItem>>(emptyList())
+    val history: StateFlow<List<VideoItem>> = _history.asStateFlow()
+
+    private val _watchLater = MutableStateFlow<List<VideoItem>>(emptyList())
+    val watchLater: StateFlow<List<VideoItem>> = _watchLater.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
+    val playlists: StateFlow<List<LocalPlaylist>> = _playlists.asStateFlow()
+
+    private val _bookmarks = MutableStateFlow<List<BookmarkItem>>(emptyList())
+    val bookmarks: StateFlow<List<BookmarkItem>> = _bookmarks.asStateFlow()
+
+    private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
+    val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
+
+    init {
+        refreshAllSync()
+    }
+
+    private fun refreshAllSync() {
+        val db = dbHelper.readableDatabase
+        _subscriptions.value = readSubscriptions(db)
+        _history.value = readHistory(db)
+        _watchLater.value = readWatchLater(db)
+        _playlists.value = readPlaylists(db)
+        _bookmarks.value = readBookmarks(db)
+        _downloads.value = readDownloads(db)
+    }
+
+    suspend fun toggleSubscription(channel: ChannelItem): Boolean = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val existing = isSubscribedSync(channel.url)
+        if (existing) {
+            db.delete("subscriptions", "url = ?", arrayOf(channel.url))
+        } else {
+            val cv = ContentValues().apply {
+                put("url", channel.url)
+                put("id", channel.id)
+                put("name", channel.name)
+                put("avatar_url", channel.avatarUrl)
+                put("subscriber_count", channel.subscriberCount)
+                put("video_count", channel.videoCount)
+                put("description", channel.description)
+                put("subscribed_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("subscriptions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        _subscriptions.value = readSubscriptions(db)
+        !existing
+    }
+
+    fun isSubscribed(channelUrl: String): Boolean =
+        _subscriptions.value.any { it.url == channelUrl }
+
+    private fun isSubscribedSync(channelUrl: String): Boolean {
+        val db = dbHelper.readableDatabase
+        db.rawQuery("SELECT 1 FROM subscriptions WHERE url = ? LIMIT 1", arrayOf(channelUrl)).use {
+            return it.moveToFirst()
+        }
+    }
+
+    suspend fun recordHistory(video: VideoItem, positionMs: Long, durationMs: Long) =
+        withContext(Dispatchers.IO) {
+            val db = dbHelper.writableDatabase
+            val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            val cv = ContentValues().apply {
+                put("video_id", video.id)
+                put("url", video.url)
+                put("title", video.title)
+                put("channel_name", video.channelName)
+                put("channel_url", video.channelUrl)
+                put("channel_avatar_url", video.channelAvatarUrl)
+                put("thumbnail_url", video.thumbnailUrl)
+                put("duration_sec", video.durationSec)
+                put("view_count", video.viewCount)
+                put("uploaded_text", video.uploadedText)
+                put("position_ms", positionMs.coerceAtLeast(0L))
+                put("watched_progress", progress)
+                put("watched_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            _history.value = readHistory(db)
+        }
+
+    suspend fun toggleWatchLater(video: VideoItem): Boolean = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val saved = _watchLater.value.any { it.id == video.id }
+        if (saved) {
+            db.delete("watch_later", "video_id = ?", arrayOf(video.id))
+        } else {
+            val cv = ContentValues().apply {
+                put("video_id", video.id)
+                put("url", video.url)
+                put("title", video.title)
+                put("channel_name", video.channelName)
+                put("channel_url", video.channelUrl)
+                put("thumbnail_url", video.thumbnailUrl)
+                put("duration_sec", video.durationSec)
+                put("view_count", video.viewCount)
+                put("uploaded_text", video.uploadedText)
+                put("added_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("watch_later", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        _watchLater.value = readWatchLater(db)
+        !saved
+    }
+
+    fun isInWatchLater(videoId: String): Boolean = _watchLater.value.any { it.id == videoId }
+
+    suspend fun createPlaylist(name: String): Long = withContext(Dispatchers.IO) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return@withContext -1L
+        val db = dbHelper.writableDatabase
+        val cv = ContentValues().apply {
+            put("name", clean)
+            put("created_at", System.currentTimeMillis())
+        }
+        val id = db.insertWithOnConflict("playlists", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        _playlists.value = readPlaylists(db)
+        id
+    }
+
+    suspend fun addToPlaylist(playlistId: Long, video: VideoItem) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val cv = ContentValues().apply {
+            put("playlist_id", playlistId)
+            put("video_id", video.id)
+            put("url", video.url)
+            put("title", video.title)
+            put("channel_name", video.channelName)
+            put("channel_url", video.channelUrl)
+            put("thumbnail_url", video.thumbnailUrl)
+            put("duration_sec", video.durationSec)
+            put("position", System.currentTimeMillis().toInt())
+        }
+        db.insertWithOnConflict("playlist_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        _playlists.value = readPlaylists(db)
+    }
+
+    suspend fun getPlaylistVideos(playlistId: Long): List<VideoItem> = withContext(Dispatchers.IO) {
+        val db = dbHelper.readableDatabase
+        val list = mutableListOf<VideoItem>()
+        db.rawQuery(
+            "SELECT video_id, url, title, channel_name, channel_url, thumbnail_url, duration_sec FROM playlist_items WHERE playlist_id = ? ORDER BY position DESC",
+            arrayOf(playlistId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    VideoItem(
+                        id = c.getString(0),
+                        url = c.getString(1),
+                        title = c.getString(2),
+                        channelName = c.getString(3),
+                        channelUrl = c.getString(4),
+                        thumbnailUrl = c.getString(5),
+                        durationSec = c.getLong(6),
+                    ),
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun addBookmark(video: VideoItem, positionMs: Long, note: String = "") =
+        withContext(Dispatchers.IO) {
+            val db = dbHelper.writableDatabase
+            val cv = ContentValues().apply {
+                put("video_id", video.id)
+                put("url", video.url)
+                put("title", video.title)
+                put("channel_name", video.channelName)
+                put("channel_url", video.channelUrl)
+                put("thumbnail_url", video.thumbnailUrl)
+                put("duration_sec", video.durationSec)
+                put("position_ms", positionMs.coerceAtLeast(0L))
+                put("note", note.ifBlank { "Clip at ${dev.lowstream.app.model.Formatters.durationMs(positionMs)}" })
+                put("created_at", System.currentTimeMillis())
+            }
+            db.insert("bookmarks", null, cv)
+            _bookmarks.value = readBookmarks(db)
+        }
+
+    suspend fun deleteBookmark(id: Long) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.delete("bookmarks", "id = ?", arrayOf(id.toString()))
+        _bookmarks.value = readBookmarks(db)
+    }
+
+    suspend fun upsertDownload(item: DownloadItem) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val cv = ContentValues().apply {
+            put("video_id", item.video.id)
+            put("url", item.video.url)
+            put("title", item.video.title)
+            put("channel_name", item.video.channelName)
+            put("channel_url", item.video.channelUrl)
+            put("thumbnail_url", item.video.thumbnailUrl)
+            put("duration_sec", item.video.durationSec)
+            put("local_path", item.localPath)
+            put("quality_label", item.qualityLabel)
+            put("is_audio_only", if (item.isAudioOnly) 1 else 0)
+            put("size_bytes", item.sizeBytes)
+            put("progress", item.progress)
+            put("status", item.status.name)
+            put("created_at", item.createdAt)
+        }
+        db.insertWithOnConflict("downloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        _downloads.value = readDownloads(db)
+    }
+
+    suspend fun updateDownloadProgress(videoId: String, progress: Float, sizeBytes: Long, status: DownloadStatus, localPath: String? = null) =
+        withContext(Dispatchers.IO) {
+            val db = dbHelper.writableDatabase
+            val cv = ContentValues().apply {
+                put("progress", progress)
+                put("size_bytes", sizeBytes)
+                put("status", status.name)
+                if (localPath != null) put("local_path", localPath)
+            }
+            db.update("downloads", cv, "video_id = ?", arrayOf(videoId))
+            _downloads.value = readDownloads(db)
+        }
+
+    suspend fun deleteDownload(videoId: String) = withContext(Dispatchers.IO) {
+        val item = _downloads.value.firstOrNull { it.video.id == videoId }
+        if (item != null && item.localPath.isNotBlank()) {
+            runCatching { File(item.localPath).delete() }
+        }
+        val db = dbHelper.writableDatabase
+        db.delete("downloads", "video_id = ?", arrayOf(videoId))
+        _downloads.value = readDownloads(db)
+    }
+
+    fun getDownloadedFilePath(videoId: String): String? {
+        val item = _downloads.value.firstOrNull { it.video.id == videoId && it.status == DownloadStatus.COMPLETED }
+            ?: return null
+        val file = File(item.localPath)
+        return if (file.exists() && file.length() > 0L) file.absolutePath else null
+    }
+
+    fun storageStats(): Pair<Long, Long> {
+        val usedOffline = _downloads.value
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val freeBytes = runCatching {
+            val stat = StatFs(context.filesDir.absolutePath)
+            stat.availableBytes
+        }.getOrDefault(0L)
+        return usedOffline to freeBytes
+    }
+
+    fun exportSubscriptionsOpml(): String {
+        val subs = _subscriptions.value
+        val sb = StringBuilder()
+        sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+        sb.appendLine("""<opml version="1.1">""")
+        sb.appendLine("""  <body>""")
+        sb.appendLine("""    <outline text="lowstream subscriptions" title="lowstream subscriptions">""")
+        for (ch in subs) {
+            val name = ch.name.escapeXml()
+            val url = ch.url.escapeXml()
+            sb.appendLine("""      <outline text="$name" title="$name" type="rss" xmlUrl="$url" htmlUrl="$url" />""")
+        }
+        sb.appendLine("""    </outline>""")
+        sb.appendLine("""  </body>""")
+        sb.appendLine("""</opml>""")
+        return sb.toString()
+    }
+
+    fun cacheSizeBytes(): Long = directorySize(context.cacheDir)
+
+    suspend fun clearCache() = withContext(Dispatchers.IO) {
+        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    private fun directorySize(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.listFiles()?.sumOf { directorySize(it) } ?: 0L
+    }
+
+    private fun readSubscriptions(db: SQLiteDatabase): List<ChannelItem> {
+        val list = mutableListOf<ChannelItem>()
+        db.rawQuery(
+            "SELECT id, url, name, avatar_url, subscriber_count, video_count, description FROM subscriptions ORDER BY subscribed_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ChannelItem(
+                        id = c.getString(0),
+                        url = c.getString(1),
+                        name = c.getString(2),
+                        avatarUrl = c.getString(3),
+                        subscriberCount = c.getLong(4),
+                        videoCount = c.getLong(5),
+                        description = c.getString(6),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readHistory(db: SQLiteDatabase): List<VideoItem> {
+        val list = mutableListOf<VideoItem>()
+        db.rawQuery(
+            "SELECT video_id, url, title, channel_name, channel_url, channel_avatar_url, thumbnail_url, duration_sec, view_count, uploaded_text, position_ms, watched_progress FROM history ORDER BY watched_at DESC LIMIT 40",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    VideoItem(
+                        id = c.getString(0),
+                        url = c.getString(1),
+                        title = c.getString(2),
+                        channelName = c.getString(3),
+                        channelUrl = c.getString(4),
+                        channelAvatarUrl = c.getString(5),
+                        thumbnailUrl = c.getString(6),
+                        durationSec = c.getLong(7),
+                        viewCount = c.getLong(8),
+                        uploadedText = c.getString(9),
+                        lastPositionMs = c.getLong(10),
+                        watchedProgress = c.getFloat(11),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readWatchLater(db: SQLiteDatabase): List<VideoItem> {
+        val list = mutableListOf<VideoItem>()
+        db.rawQuery(
+            "SELECT video_id, url, title, channel_name, channel_url, thumbnail_url, duration_sec, view_count, uploaded_text FROM watch_later ORDER BY added_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    VideoItem(
+                        id = c.getString(0),
+                        url = c.getString(1),
+                        title = c.getString(2),
+                        channelName = c.getString(3),
+                        channelUrl = c.getString(4),
+                        thumbnailUrl = c.getString(5),
+                        durationSec = c.getLong(6),
+                        viewCount = c.getLong(7),
+                        uploadedText = c.getString(8),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readPlaylists(db: SQLiteDatabase): List<LocalPlaylist> {
+        val list = mutableListOf<LocalPlaylist>()
+        db.rawQuery(
+            """
+            SELECT p.id, p.name, COUNT(i.video_id)
+            FROM playlists p
+            LEFT JOIN playlist_items i ON i.playlist_id = p.id
+            GROUP BY p.id
+            ORDER BY p.created_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(LocalPlaylist(c.getLong(0), c.getString(1), c.getInt(2)))
+            }
+        }
+        return list
+    }
+
+    private fun readBookmarks(db: SQLiteDatabase): List<BookmarkItem> {
+        val list = mutableListOf<BookmarkItem>()
+        db.rawQuery(
+            "SELECT id, video_id, url, title, channel_name, channel_url, thumbnail_url, duration_sec, position_ms, note, created_at FROM bookmarks ORDER BY created_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    BookmarkItem(
+                        id = c.getLong(0),
+                        video = VideoItem(
+                            id = c.getString(1),
+                            url = c.getString(2),
+                            title = c.getString(3),
+                            channelName = c.getString(4),
+                            channelUrl = c.getString(5),
+                            thumbnailUrl = c.getString(6),
+                            durationSec = c.getLong(7),
+                        ),
+                        positionMs = c.getLong(8),
+                        note = c.getString(9),
+                        createdAt = c.getLong(10),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readDownloads(db: SQLiteDatabase): List<DownloadItem> {
+        val list = mutableListOf<DownloadItem>()
+        db.rawQuery(
+            "SELECT video_id, url, title, channel_name, channel_url, thumbnail_url, duration_sec, local_path, quality_label, is_audio_only, size_bytes, progress, status, created_at FROM downloads ORDER BY created_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val status = runCatching { DownloadStatus.valueOf(c.getString(12)) }.getOrDefault(DownloadStatus.FAILED)
+                list.add(
+                    DownloadItem(
+                        video = VideoItem(
+                            id = c.getString(0),
+                            url = c.getString(1),
+                            title = c.getString(2),
+                            channelName = c.getString(3),
+                            channelUrl = c.getString(4),
+                            thumbnailUrl = c.getString(5),
+                            durationSec = c.getLong(6),
+                        ),
+                        localPath = c.getString(7),
+                        qualityLabel = c.getString(8),
+                        isAudioOnly = c.getInt(9) == 1,
+                        sizeBytes = c.getLong(10),
+                        progress = c.getFloat(11),
+                        status = status,
+                        createdAt = c.getLong(13),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun String.escapeXml(): String =
+        replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+}

@@ -1,0 +1,169 @@
+package dev.lowstream.app.playback
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import dev.lowstream.app.MainActivity
+import dev.lowstream.app.R
+import dev.lowstream.app.data.extractor.OkHttpDownloader
+
+class PlayerService : MediaSessionService() {
+
+    private var mediaSession: MediaSession? = null
+    lateinit var player: ExoPlayer
+        private set
+
+    @OptIn(UnstableApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        player = ExoPlayer.Builder(this)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
+            .build()
+
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_PLAYER, true)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(CMD_SET_MERGED_SOURCE, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == CMD_SET_MERGED_SOURCE) {
+                    val videoUrl = args.getString(KEY_VIDEO_URL).orEmpty()
+                    val audioUrl = args.getString(KEY_AUDIO_URL).orEmpty()
+                    val startMs = args.getLong(KEY_START_MS, 0L)
+                    val title = args.getString(KEY_TITLE).orEmpty()
+                    val artist = args.getString(KEY_ARTIST).orEmpty()
+                    val artworkUri = args.getString(KEY_ARTWORK).orEmpty()
+
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setArtist(artist)
+                        .apply {
+                            if (artworkUri.isNotBlank()) {
+                                setArtworkUri(android.net.Uri.parse(artworkUri))
+                            }
+                        }
+                        .build()
+
+                    val httpFactory = DefaultHttpDataSource.Factory()
+                        .setUserAgent(OkHttpDownloader.USER_AGENT)
+                        .setAllowCrossProtocolRedirects(true)
+                    val sourceFactory = DefaultDataSource.Factory(this@PlayerService, httpFactory)
+
+                    val videoSource = ProgressiveMediaSource.Factory(sourceFactory)
+                        .createMediaSource(MediaItem.Builder().setUri(videoUrl).setMediaMetadata(metadata).build())
+                    val audioSource = ProgressiveMediaSource.Factory(sourceFactory)
+                        .createMediaSource(MediaItem.fromUri(audioUrl))
+
+                    player.setMediaSource(MergingMediaSource(videoSource, audioSource), startMs)
+                    player.prepare()
+                    player.playWhenReady = true
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
+
+        mediaSession = MediaSession.Builder(this, player)
+            .setSessionActivity(openAppIntent)
+            .setCallback(callback)
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = mediaSession?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        mediaSession?.run {
+            player.release()
+            release()
+            mediaSession = null
+        }
+        super.onDestroy()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(NotificationManager::class.java) ?: return
+            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        getString(R.string.playback_channel_name),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply { setShowBadge(false) },
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val CHANNEL_ID = "lowstream_playback"
+        const val EXTRA_OPEN_PLAYER = "open_player"
+        const val CMD_SET_MERGED_SOURCE = "dev.lowstream.app.SET_MERGED_SOURCE"
+        const val KEY_VIDEO_URL = "video_url"
+        const val KEY_AUDIO_URL = "audio_url"
+        const val KEY_START_MS = "start_ms"
+        const val KEY_TITLE = "title"
+        const val KEY_ARTIST = "artist"
+        const val KEY_ARTWORK = "artwork"
+    }
+}
