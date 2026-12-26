@@ -28,7 +28,7 @@ class AppContainer(val appContext: Context) {
     val downloader = OkHttpDownloader()
     val extractor = YouTubeExtractor(downloader)
     val sponsorBlock = SponsorBlockClient(downloader.client)
-    val playback = PlaybackController(appContext, extractor, sponsorBlock, repo, prefs)
+    val playback = PlaybackController(appContext, extractor, sponsorBlock, repo, prefs, ::isOnline)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadsLock = Mutex()

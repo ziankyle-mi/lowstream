@@ -18,6 +18,7 @@ class MediaChoicesTest {
         assertNull(details.copy(videoOptions = listOf(silent)).downloadSource(false, "1080p"))
         assertNull(details.copy(videoOptions = emptyList()).downloadSource(false, "720p"))
         assertNull(details.copy(audioOptions = emptyList()).downloadSource(true, "720p"))
+        assertNull(details.copy(videoOptions = listOf(silent), audioOptions = emptyList()).downloadSource(false, "1080p"))
     }
 
     @Test fun downloadUsesActualResolutionAndContainer() {
@@ -25,6 +26,29 @@ class MediaChoicesTest {
         assertEquals(DownloadSource("audio", "webm", "Audio · 160 kbps"), details.downloadSource(true, "1080p"))
         assertEquals("m4a", details.copy(audioOptions = listOf(audio.copy(mimeType = "audio/mp4")))
             .downloadSource(true, "720p")?.extension)
+    }
+
+    @Test fun downloadPairsHdVideoAndOriginalAudioForLocalMuxingWithMuxedFallback() {
+        val avc1080 = StreamOption("1080p", 1080, "hd-avc", true, "video/mp4", codec = "avc1.640028")
+        val av1_1080 = StreamOption("1080p", 1080, "hd-av1", true, "video/mp4", codec = "av01.0.08M.08")
+        val origAac = AudioOption(128, "orig-aac", "audio/mp4", trackId = "en-orig", languageCode = "en", isOriginal = true)
+        val dubAac = AudioOption(256, "dub-aac", "audio/mp4", trackId = "es-dub", languageCode = "es", isOriginal = false)
+        val hdDetails = details.copy(
+            videoOptions = listOf(av1_1080, avc1080, muxed),
+            audioOptions = listOf(dubAac, origAac),
+        )
+        val picked = hdDetails.downloadSource(audioOnly = false, quality = "1080p")
+        assertNotNull(picked)
+        assertTrue(picked!!.requiresMuxing)
+        assertEquals("hd-avc", picked.url)
+        assertEquals("orig-aac", picked.audioUrl)
+        assertEquals("mp4", picked.extension)
+        assertEquals("1080p", picked.label)
+        assertEquals(DownloadSource("low", "mp4", "360p"), picked.fallback)
+
+        // When requesting 360p and muxed 360p already exists, no muxing needed.
+        val lowPicked = hdDetails.downloadSource(audioOnly = false, quality = "360p")
+        assertEquals(DownloadSource("low", "mp4", "360p"), lowPicked)
     }
 
     @Test fun playbackRespectsQualityAndAvailableAudio() {

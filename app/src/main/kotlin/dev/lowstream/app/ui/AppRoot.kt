@@ -1,15 +1,7 @@
 package dev.lowstream.app.ui
 
-import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -38,57 +33,36 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lowstream.app.AppContainer
+import dev.lowstream.app.data.extractor.Results
 import dev.lowstream.app.model.ChannelItem
+import dev.lowstream.app.model.DeepLink
 import dev.lowstream.app.model.DownloadStatus
-import dev.lowstream.app.model.LocalPlaylist
 import dev.lowstream.app.model.MainTab
 import dev.lowstream.app.model.PlaylistSummary
 import dev.lowstream.app.model.SearchFilter
+import dev.lowstream.app.model.TasteProfile
 import dev.lowstream.app.model.VideoItem
-import dev.lowstream.app.model.knownId
-import dev.lowstream.app.model.subscriptionsOpml
-import dev.lowstream.app.ui.channel.ChannelScreen
-import dev.lowstream.app.ui.components.BottomNav
+import dev.lowstream.app.playback.PlaybackProgress
+import dev.lowstream.app.playback.PlaybackUiState
+import dev.lowstream.app.ui.components.EditorialBottomBar
 import dev.lowstream.app.ui.components.MiniPlayer
 import dev.lowstream.app.ui.components.SideNav
+import dev.lowstream.app.ui.components.TopMasthead
+import dev.lowstream.app.ui.feed.FeedCategories
 import dev.lowstream.app.ui.feed.FeedScreen
 import dev.lowstream.app.ui.player.PlayerHost
-import dev.lowstream.app.ui.saved.BookmarksScreen
-import dev.lowstream.app.ui.saved.DownloadsScreen
-import dev.lowstream.app.ui.saved.PlaylistDetail
-import dev.lowstream.app.ui.saved.PlaylistsScreen
 import dev.lowstream.app.ui.saved.SaveSheet
 import dev.lowstream.app.ui.saved.SavedScreen
-import dev.lowstream.app.ui.saved.WatchLaterScreen
 import dev.lowstream.app.ui.search.SearchScreen
-import dev.lowstream.app.ui.settings.SettingsScreen
-import dev.lowstream.app.ui.subs.SubscriptionsScreen
+import dev.lowstream.app.ui.theme.LowEase
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-sealed interface SubRoute {
-    data object Subscriptions : SubRoute
-    data class Channel(val channel: ChannelItem) : SubRoute
-    data object Downloads : SubRoute
-    data object WatchLater : SubRoute
-    data object Playlists : SubRoute
-    data class LocalPlaylistDetail(val playlist: LocalPlaylist) : SubRoute
-    data class PublicPlaylist(val playlist: PlaylistSummary) : SubRoute
-    data object Bookmarks : SubRoute
-    data object Settings : SubRoute
-}
 
 enum class PlayerOverlay {
     COLLAPSED,
@@ -104,11 +78,9 @@ fun AppRoot(
     inPip: Boolean,
     openPlayer: Boolean,
     onPlayerOpened: () -> Unit,
-    externalVideoUrl: String? = null,
-    onExternalVideoConsumed: () -> Unit = {},
+    externalLink: DeepLink? = null,
+    onExternalLinkConsumed: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val colors = LowstreamThemeTokens.colors
     val snackbarHost = remember { SnackbarHostState() }
@@ -123,31 +95,32 @@ fun AppRoot(
     val downloads by container.repo.downloads.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
+    val pagerState = rememberPagerState(initialPage = selectedTab.ordinal, pageCount = { MainTab.entries.size })
     val subStack = remember { mutableStateListOf<SubRoute>() }
     val tabStates = rememberSaveableStateHolder()
-    var overlay by remember { mutableStateOf(PlayerOverlay.COLLAPSED) }
-    var saving by remember { mutableStateOf<VideoItem?>(null) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/xml")) { uri ->
-        if (uri != null) scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val channels = subs.map { channel ->
-                        if (channel.knownId() != null) channel else channel.copy(id = container.extractor.channelId(channel.url))
-                    }
-                    val xml = subscriptionsOpml(channels)
-                    requireNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { it.write(xml) }
-                }
-                snackbarHost.showSnackbar("Subscriptions exported")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                snackbarHost.showSnackbar("Couldn't save subscriptions. Check your connection and retry.")
+
+    fun selectMainTab(tab: MainTab) {
+        selectedTab = tab
+        scope.launch {
+            if (pagerState.currentPage != tab.ordinal) {
+                pagerState.animateScrollToPage(tab.ordinal, animationSpec = tween(220, easing = LowEase))
             }
         }
     }
+    LaunchedEffect(pagerState.currentPage) {
+        val pageTab = MainTab.entries.getOrNull(pagerState.currentPage) ?: MainTab.FEED
+        if (selectedTab != pageTab) selectedTab = pageTab
+    }
+
+    var overlay by remember { mutableStateOf(PlayerOverlay.COLLAPSED) }
+    var saving by remember { mutableStateOf<VideoItem?>(null) }
+    var actionVideo by remember { mutableStateOf<VideoItem?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
 
-    var feedCategory by rememberSaveable { mutableStateOf("All") }
+    val exportOpml = rememberOpmlExportLauncher(subs, container, scope, snackbarHost)
+    val importOpml = rememberOpmlImportLauncher(container, scope, snackbarHost)
+
+    var feedCategory by rememberSaveable { mutableStateOf(FeedCategories.first()) }
     val feed = remember { BrowseState(scope) }
     val search = remember { BrowseState(scope) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -159,9 +132,27 @@ fun AppRoot(
         value = withContext(Dispatchers.IO) { container.repo.storageStats() }
     }
 
+    val tasteProfile = remember(history, watchLater, subs, bookmarks) {
+        TasteProfile.build(history, watchLater, subs, bookmarks)
+    }
+
     fun loadFeed(category: String) {
-        feedCategory = category
-        feed.load { dev.lowstream.app.data.extractor.Results(container.extractor.feedForCategory(category)) }
+        val picked = category.takeIf { it in FeedCategories } ?: FeedCategories.first()
+        feedCategory = picked
+        feed.load {
+            val items = if (picked == FeedCategories.first()) {
+                val profile = TasteProfile.build(
+                    container.repo.history.value,
+                    container.repo.watchLater.value,
+                    container.repo.subscriptions.value,
+                    container.repo.bookmarks.value,
+                )
+                container.extractor.recommendedFeed(profile)
+            } else {
+                container.extractor.feedForCategory(picked)
+            }
+            Results(items)
+        }
     }
 
     fun runSearch() {
@@ -176,8 +167,11 @@ fun AppRoot(
         subStack.add(SubRoute.Channel(ch))
     }
 
-    fun playVideo(v: VideoItem, startMs: Long = history.firstOrNull { it.id == v.id }?.lastPositionMs
-        ?: v.lastPositionMs, audioOnly: Boolean = false) {
+    fun playVideo(
+        v: VideoItem,
+        startMs: Long = history.firstOrNull { it.id == v.id }?.lastPositionMs ?: v.lastPositionMs,
+        audioOnly: Boolean = false,
+    ) {
         val audio = audioOnly || downloads.any {
             it.video.id == v.id && it.status == DownloadStatus.COMPLETED && it.isAudioOnly && !isOnline
         }
@@ -191,7 +185,9 @@ fun AppRoot(
         } else if (playback.queue.none { it.id == video.id }) {
             container.playback.addToQueue(video)
             scope.launch { snackbarHost.showSnackbar("Added to Up Next") }
-        } else scope.launch { snackbarHost.showSnackbar("Already in Up Next") }
+        } else {
+            scope.launch { snackbarHost.showSnackbar("Already in Up Next") }
+        }
     }
 
     fun backToVideo() {
@@ -207,8 +203,11 @@ fun AppRoot(
         scope.launch {
             if (!container.repo.toggleSubscription(channel)) {
                 snackbarHost.currentSnackbarData?.dismiss()
-                val choice = snackbarHost.showSnackbar("Unsubscribed from ${channel.name}", actionLabel = "Undo",
-                    duration = SnackbarDuration.Short)
+                val choice = snackbarHost.showSnackbar(
+                    "Unsubscribed from ${channel.name}",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short,
+                )
                 if (choice == SnackbarResult.ActionPerformed && !container.repo.isSubscribed(channel.url)) {
                     container.repo.toggleSubscription(channel)
                 }
@@ -217,12 +216,15 @@ fun AppRoot(
     }
 
     LaunchedEffect(Unit) {
+        container.repo.awaitReady()
         loadFeed(feedCategory)
         if (submitted.isNotEmpty()) runSearch()
     }
     LaunchedEffect(openPlayer) {
         if (openPlayer) {
-            if (playback.activeVideo != null) overlay = if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO
+            if (playback.activeVideo != null) {
+                overlay = if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO
+            }
             onPlayerOpened()
         }
     }
@@ -232,50 +234,55 @@ fun AppRoot(
         }
     }
 
-    LaunchedEffect(externalVideoUrl) {
-        if (!externalVideoUrl.isNullOrBlank()) {
-            val stub = VideoItem(
-                id = dev.lowstream.app.model.Formatters.videoIdFromUrl(externalVideoUrl),
-                url = externalVideoUrl,
-                title = "Loading video…",
-                channelName = "",
-                channelUrl = "",
-            )
-            playVideo(stub, startMs = 0L)
-            onExternalVideoConsumed()
+    LaunchedEffect(externalLink) {
+        val link = externalLink ?: return@LaunchedEffect
+        when (link) {
+            is DeepLink.Video -> {
+                val stub = VideoItem(
+                    id = link.videoId,
+                    url = link.url,
+                    title = "Loading video…",
+                    channelName = "",
+                    channelUrl = "",
+                )
+                playVideo(stub, startMs = link.startMs)
+            }
+            is DeepLink.Channel -> {
+                overlay = PlayerOverlay.COLLAPSED
+                subStack.add(
+                    SubRoute.Channel(
+                        ChannelItem(
+                            id = link.url.hashCode().toUInt().toString(16),
+                            url = link.url,
+                            name = link.displayHint,
+                        ),
+                    ),
+                )
+            }
+            is DeepLink.Playlist -> {
+                overlay = PlayerOverlay.COLLAPSED
+                subStack.add(
+                    SubRoute.PublicPlaylist(
+                        PlaylistSummary(
+                            id = link.playlistId,
+                            url = link.url,
+                            name = "Playlist",
+                        ),
+                    ),
+                )
+            }
         }
+        onExternalLinkConsumed()
     }
 
-    // Surface SponsorBlock skip notices subtly
     LaunchedEffect(playback.lastSkipNotice) {
         val msg = playback.lastSkipNotice ?: return@LaunchedEffect
         snackbarHost.showSnackbar(msg, duration = SnackbarDuration.Short)
         container.playback.clearSkipNotice()
     }
 
-    // Fullscreen system bar & orientation toggle
-    LaunchedEffect(isFullscreen) {
-        val win = activity?.window ?: return@LaunchedEffect
-        val insets = WindowCompat.getInsetsController(win, win.decorView)
-        if (isFullscreen) {
-            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            insets.hide(WindowInsetsCompat.Type.systemBars())
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            insets.show(WindowInsetsCompat.Type.systemBars())
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
+    SystemBarsEffect(isFullscreen = isFullscreen, isDark = colors.isDark)
 
-    // Update system bar icon polarity with theme
-    LaunchedEffect(colors.isDark) {
-        val win = activity?.window ?: return@LaunchedEffect
-        val insets = WindowCompat.getInsetsController(win, win.decorView)
-        insets.isAppearanceLightStatusBars = !colors.isDark
-        insets.isAppearanceLightNavigationBars = !colors.isDark
-    }
-
-    // Android predictive / system back hierarchy
     BackHandler(enabled = isFullscreen || overlay != PlayerOverlay.COLLAPSED || subStack.isNotEmpty() || selectedTab != MainTab.FEED) {
         when {
             overlay == PlayerOverlay.QUEUE -> overlay = if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO
@@ -283,7 +290,7 @@ fun AppRoot(
             overlay == PlayerOverlay.AUDIO -> backToVideo()
             overlay == PlayerOverlay.VIDEO -> overlay = PlayerOverlay.COLLAPSED
             subStack.isNotEmpty() -> subStack.removeAt(subStack.lastIndex)
-            selectedTab != MainTab.FEED -> selectedTab = MainTab.FEED
+            selectedTab != MainTab.FEED -> selectMainTab(MainTab.FEED)
         }
     }
 
@@ -298,191 +305,127 @@ fun AppRoot(
         val useRail = maxWidth >= 600.dp && maxHeight >= 480.dp && !full
         val isWide = maxWidth >= 840.dp && useRail && overlay != PlayerOverlay.COLLAPSED
 
-        // Reusable primary browse content (Feed / Search / Saved / pushed SubRoutes)
         val browseContent: @Composable (Modifier) -> Unit = { mod ->
             Row(modifier = mod) {
-                if (useRail && subStack.isEmpty()) SideNav(selectedTab) { selectedTab = it }
+                if (useRail && subStack.isEmpty()) SideNav(selectedTab, ::selectMainTab)
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Box(modifier = Modifier.weight(1f)) {
                         val topSub = subStack.lastOrNull()
                         if (topSub != null) {
-                            when (topSub) {
-                                SubRoute.Subscriptions -> SubscriptionsScreen(
-                                    channels = subs,
-                                    extractor = container.extractor,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onChannelClick = ::openChannel,
-                                    onVideoClick = { playVideo(it) },
-                                    onQueue = ::queue,
-                                )
-                                is SubRoute.Channel -> {
-                                    val channelScope = rememberCoroutineScope()
-                                    val currentChannel = topSub.channel
-                                    val state = remember(topSub) { BrowseState(channelScope) }
-                                    var ch by remember(topSub) { mutableStateOf(currentChannel) }
-                                    var channelPlaylists by remember(topSub) { mutableStateOf<List<PlaylistSummary>>(emptyList()) }
-                                    fun refresh() {
-                                        val url = currentChannel.url
-                                        state.load {
-                                            val (info, page, lists) = container.extractor.getChannelDetails(url)
-                                            currentCoroutineContext().ensureActive()
-                                            ch = info
-                                            channelPlaylists = lists
-                                            page
-                                        }
-                                    }
-                                    LaunchedEffect(state) { refresh() }
-                                    val isSub = subs.any { it.url == ch.url }
-                                    ChannelScreen(
-                                        channel = ch,
-                                        state = state,
-                                        onRetry = ::refresh,
-                                        onPlaylist = { subStack.add(SubRoute.PublicPlaylist(it)) },
-                                        onQueue = ::queue,
-                                        playlists = channelPlaylists,
-                                        isSubscribed = isSub,
-                                        onBack = { subStack.removeAt(subStack.lastIndex) },
-                                        onSearchClick = {
-                                            subStack.clear()
-                                            selectedTab = MainTab.SEARCH
-                                        },
-                                        onToggleSubscribe = { toggleSubscription(ch) },
-                                        onVideoClick = { playVideo(it) },
-                                    )
-                                }
-                                SubRoute.Downloads -> DownloadsScreen(
-                                    downloads = downloads,
-                                    offlineBytes = storagePair.first,
-                                    freeBytes = storagePair.second,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onPlay = { playVideo(it.video, audioOnly = it.isAudioOnly) },
-                                    onRetry = { container.startDownload(it.video, it.isAudioOnly) },
-                                    onDelete = { container.removeDownload(it.video.id) },
-                                )
-                                SubRoute.WatchLater -> WatchLaterScreen(
-                                    videos = watchLater,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onPlay = { playVideo(it) },
-                                    onRemove = { v ->
-                                        scope.launch {
-                                            container.repo.toggleWatchLater(v)
-                                            val res = snackbarHost.showSnackbar("Removed from Watch Later", actionLabel = "Undo")
-                                            if (res == SnackbarResult.ActionPerformed) container.repo.toggleWatchLater(v)
-                                        }
-                                    },
-                                )
-                                SubRoute.Playlists -> PlaylistsScreen(
-                                    playlists = playlists,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onCreatePlaylist = { name -> scope.launch { container.repo.createPlaylist(name) } },
-                                    onOpenPlaylist = { subStack.add(SubRoute.LocalPlaylistDetail(it)) },
-                                )
-                                is SubRoute.LocalPlaylistDetail, is SubRoute.PublicPlaylist -> PlaylistDetail(
-                                    container.repo, container.extractor,
-                                    (topSub as? SubRoute.LocalPlaylistDetail)?.playlist,
-                                    (topSub as? SubRoute.PublicPlaylist)?.playlist,
-                                    back = { subStack.removeAt(subStack.lastIndex) },
-                                    play = { playVideo(it) }, queue = ::queue,
-                                )
-                                SubRoute.Bookmarks -> BookmarksScreen(
-                                    bookmarks = bookmarks,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onJump = { bm -> playVideo(bm.video, startMs = bm.positionMs, audioOnly = true) },
-                                    onDelete = { bm -> scope.launch { container.repo.deleteBookmark(bm.id) } },
-                                )
-                                SubRoute.Settings -> SettingsScreen(
-                                    prefs = prefs,
-                                    cacheBytes = cacheBytes,
-                                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                                    onSelectQuality = container.prefs::setDefaultQuality,
-                                    onBackgroundAudioChange = container.prefs::setBackgroundAudio,
-                                    onSponsorBlockChange = container.prefs::setSponsorBlockEnabled,
-                                    onThemeModeChange = container.prefs::setThemeMode,
-                                    onExportSubscriptions = { export.launch("lowstream-subscriptions.opml") },
-                                    onClearCache = {
-                                        scope.launch {
-                                            container.repo.clearCache()
-                                            cacheBytes = withContext(Dispatchers.IO) { container.repo.cacheSizeBytes() }
-                                            snackbarHost.showSnackbar("Cache cleared", duration = SnackbarDuration.Short)
-                                        }
-                                    },
-                                )
-                            }
+                            SubRouteHost(
+                                route = topSub,
+                                container = container,
+                                scope = scope,
+                                snackbarHost = snackbarHost,
+                                prefs = prefs,
+                                subs = subs,
+                                historyCount = history.size,
+                                watchLater = watchLater,
+                                playlists = playlists,
+                                bookmarks = bookmarks,
+                                downloads = downloads,
+                                storagePair = storagePair,
+                                cacheBytes = cacheBytes,
+                                onCacheBytesUpdated = { cacheBytes = it },
+                                onPop = { subStack.removeAt(subStack.lastIndex) },
+                                onPush = { subStack.add(it) },
+                                onOpenSearch = {
+                                    subStack.clear()
+                                    selectMainTab(MainTab.SEARCH)
+                                },
+                                onPlayVideo = ::playVideo,
+                                onQueue = ::queue,
+                                onMore = { actionVideo = it },
+                                onToggleSubscription = ::toggleSubscription,
+                                onExportSubscriptions = { exportOpml.launch("lowstream-subscriptions.opml") },
+                                onImportSubscriptions = {
+                                    importOpml.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "application/octet-stream", "*/*"))
+                                },
+                                onHistoryCleared = {
+                                    if (feedCategory == FeedCategories.first()) loadFeed(feedCategory)
+                                },
+                            )
                         } else {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
-                                label = "tabSwitch",
-                            ) { tab ->
-                                tabStates.SaveableStateProvider(tab) {
-                                    when (tab) {
-                                        MainTab.FEED -> FeedScreen(
-                                            selectedCategory = feedCategory,
-                                            videos = feed.results.videos,
-                                            isLoading = feed.loading,
-                                            error = if (feed.failed) "Check your connection and try again." else null,
-                                            isOnline = isOnline,
-                                            onSelectCategory = ::loadFeed,
-                                            onQueue = ::queue,
-                                            onOpenSettings = {
-                                                subStack.add(SubRoute.Settings)
-                                            },
-                                            onOpenSubscriptions = {
-                                                subStack.add(SubRoute.Subscriptions)
-                                            },
-                                            onOpenDownloads = { subStack.add(SubRoute.Downloads) },
-                                            onVideoClick = { playVideo(it) },
-                                            onRetry = { loadFeed(feedCategory) },
-                                        )
-                                        MainTab.SEARCH -> SearchScreen(
-                                            query = searchQuery,
-                                            filter = searchFilter,
-                                            state = search,
-                                            onQueue = ::queue,
-                                            hasSearched = submitted.isNotEmpty(),
-                                            onQueryChange = {
-                                                searchQuery = it
-                                                if (it.trim() != submitted) {
-                                                    submitted = ""
-                                                    search.clear()
-                                                }
-                                            },
-                                            onFilterChange = { f ->
-                                                searchFilter = f
-                                                if (submitted.isNotEmpty()) runSearch()
-                                            },
-                                            onSubmitSearch = ::runSearch,
-                                            onVideoClick = { playVideo(it) },
-                                            onChannelClick = ::openChannel,
-                                        )
-                                        MainTab.SAVED -> SavedScreen(
-                                            history = history,
-                                            downloadsCount = downloads.count { it.status == DownloadStatus.COMPLETED },
-                                            watchLaterCount = watchLater.size,
-                                            playlistsCount = playlists.size,
-                                            bookmarksCount = bookmarks.size,
-                                            offlineBytes = storagePair.first,
-                                            freeBytes = storagePair.second,
-                                            onHistoryVideoClick = { playVideo(it, startMs = it.lastPositionMs) },
-                                            onOpenDownloads = { subStack.add(SubRoute.Downloads) },
-                                            onOpenWatchLater = { subStack.add(SubRoute.WatchLater) },
-                                            onOpenPlaylists = { subStack.add(SubRoute.Playlists) },
-                                            onOpenBookmarks = { subStack.add(SubRoute.Bookmarks) },
-                                        )
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                TopMasthead(
+                                    onHomeClick = { selectMainTab(MainTab.FEED) },
+                                    onOpenSubscriptions = { subStack.add(SubRoute.Subscriptions) },
+                                    onOpenSettings = { subStack.add(SubRoute.Settings) },
+                                )
+                                HorizontalPager(
+                                    state = pagerState,
+                                    beyondViewportPageCount = 1,
+                                    modifier = Modifier.weight(1f),
+                                ) { page ->
+                                    val tab = MainTab.entries[page]
+                                    tabStates.SaveableStateProvider(tab) {
+                                        when (tab) {
+                                            MainTab.FEED -> FeedScreen(
+                                                selectedCategory = feedCategory,
+                                                videos = feed.results.videos,
+                                                continueWatching = if (feedCategory == FeedCategories.first()) remember(history) {
+                                                    history.filter { it.watchedProgress in 0.03f..0.92f }.take(8)
+                                                } else emptyList(),
+                                                tunedTopics = if (feedCategory == FeedCategories.first()) {
+                                                    tasteProfile.summaryLabels(3)
+                                                } else emptyList(),
+                                                isLoading = feed.loading,
+                                                error = if (feed.failed) "Check your connection and try again." else null,
+                                                isOnline = isOnline,
+                                                onSelectCategory = ::loadFeed,
+                                                onQueue = ::queue,
+                                                onMore = { actionVideo = it },
+                                                onOpenDownloads = { subStack.add(SubRoute.Downloads) },
+                                                onVideoClick = { playVideo(it) },
+                                                onRetry = { loadFeed(feedCategory) },
+                                            )
+                                            MainTab.SEARCH -> SearchScreen(
+                                                query = searchQuery,
+                                                filter = searchFilter,
+                                                state = search,
+                                                onQueue = ::queue,
+                                                onMore = { actionVideo = it },
+                                                hasSearched = submitted.isNotEmpty(),
+                                                onQueryChange = {
+                                                    searchQuery = it
+                                                    if (it.trim() != submitted) {
+                                                        submitted = ""
+                                                        search.clear()
+                                                    }
+                                                },
+                                                onFilterChange = { f ->
+                                                    searchFilter = f
+                                                    if (submitted.isNotEmpty()) runSearch()
+                                                },
+                                                onSubmitSearch = ::runSearch,
+                                                onVideoClick = { playVideo(it) },
+                                                onChannelClick = ::openChannel,
+                                            )
+                                            MainTab.SAVED -> SavedScreen(
+                                                history = history,
+                                                downloadsCount = downloads.count { it.status == DownloadStatus.COMPLETED },
+                                                watchLaterCount = watchLater.size,
+                                                playlistsCount = playlists.size,
+                                                bookmarksCount = bookmarks.size,
+                                                offlineBytes = storagePair.first,
+                                                freeBytes = storagePair.second,
+                                                onHistoryVideoClick = { playVideo(it, startMs = it.lastPositionMs) },
+                                                onOpenDownloads = { subStack.add(SubRoute.Downloads) },
+                                                onOpenWatchLater = { subStack.add(SubRoute.WatchLater) },
+                                                onOpenPlaylists = { subStack.add(SubRoute.Playlists) },
+                                                onOpenBookmarks = { subStack.add(SubRoute.Bookmarks) },
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Mini player docked above bottom nav on phones (or when collapsed)
-                    val active = playback.activeVideo
-                    if (active != null && overlay == PlayerOverlay.COLLAPSED) {
-                        val progress = if (playback.durationMs > 0L) playback.positionMs.toFloat() / playback.durationMs.toFloat() else 0f
-                        MiniPlayer(
-                            video = active,
-                            isPlaying = playback.isPlaying,
-                            progress = progress,
+                    if (playback.activeVideo != null && overlay == PlayerOverlay.COLLAPSED) {
+                        MiniPlayerDock(
+                            playback = playback,
+                            progressFlow = container.playback.progress,
                             onOpen = { overlay = if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO },
                             onTogglePlay = container.playback::togglePlayPause,
                             onClose = container.playback::stopAndDismiss,
@@ -490,9 +433,10 @@ fun AppRoot(
                     }
 
                     if (!useRail && subStack.isEmpty()) {
-                        BottomNav(
+                        EditorialBottomBar(
                             selectedTab = selectedTab,
-                            onSelect = { selectedTab = it },
+                            pageFractionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
+                            onSelect = ::selectMainTab,
                         )
                     }
                 }
@@ -512,6 +456,8 @@ fun AppRoot(
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 backToVideo = ::backToVideo,
                 playVideo = ::playVideo,
+                onQueue = ::queue,
+                onMore = { actionVideo = it },
                 openChannel = ::openChannel,
                 toggleSubscription = ::toggleSubscription,
                 onDownloads = {
@@ -522,7 +468,6 @@ fun AppRoot(
         }
 
         if (isWide && playback.activeVideo != null) {
-            // Keep enough width for both the browser and player.
             Row(modifier = Modifier.fillMaxSize()) {
                 browseContent(Modifier.weight(1f).fillMaxHeight())
                 Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(colors.rule))
@@ -530,12 +475,34 @@ fun AppRoot(
                     playerContent()
                 }
             }
+        } else if (playback.activeVideo != null && (full || overlay != PlayerOverlay.COLLAPSED)) {
+            playerContent()
         } else {
-            if (playback.activeVideo != null && (full || overlay != PlayerOverlay.COLLAPSED)) {
-                playerContent()
-            } else {
-                browseContent(Modifier.fillMaxSize())
-            }
+            browseContent(Modifier.fillMaxSize())
+        }
+
+        actionVideo?.let { video ->
+            if (!inPip) VideoActionSheet(
+                video = video,
+                inQueue = playback.queue.any { it.id == video.id },
+                inWatchLater = watchLater.any { it.id == video.id },
+                onAddToQueue = { queue(video) },
+                onToggleWatchLater = {
+                    scope.launch {
+                        val added = container.repo.toggleWatchLater(video)
+                        snackbarHost.showSnackbar(
+                            if (added) "Saved to Watch Later" else "Removed from Watch Later",
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                },
+                onSaveToPlaylist = { saving = video },
+                onOpenChannel = { ch ->
+                    overlay = PlayerOverlay.COLLAPSED
+                    openChannel(ch)
+                },
+                onDismiss = { actionVideo = null },
+            )
         }
 
         saving?.let { video ->
@@ -551,7 +518,7 @@ fun AppRoot(
                     scope.launch {
                         val id = container.repo.createPlaylist(name)
                         if (id >= 0) container.repo.addToPlaylist(id, video)
-                        else snackbarHost.showSnackbar("Couldn't create playlist.")
+                        else snackbarHost.showSnackbar("Couldn’t create playlist.")
                     }
                 },
                 onSelect = { playlist ->
@@ -565,19 +532,50 @@ fun AppRoot(
             )
         }
 
-        // Flat editorial Snackbar
         if (!inPip) SnackbarHost(
             hostState = snackbarHost,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 80.dp, start = 22.dp, end = 22.dp),
+                .padding(
+                    bottom = when {
+                        playback.activeVideo != null && overlay == PlayerOverlay.COLLAPSED && !useRail && subStack.isEmpty() -> 146.dp
+                        playback.activeVideo != null && overlay == PlayerOverlay.COLLAPSED -> 84.dp
+                        !useRail && subStack.isEmpty() -> 72.dp
+                        else -> 18.dp
+                    },
+                    start = 20.dp,
+                    end = 20.dp,
+                ),
         ) { data ->
             Snackbar(
                 snackbarData = data,
                 containerColor = colors.ink,
                 contentColor = colors.surface,
                 actionColor = colors.surface,
+                shape = RoundedCornerShape(10.dp),
             )
         }
     }
+}
+
+/** Isolates tick-rate progress reads from AppRoot so browse screens stay still during playback. */
+@Composable
+private fun MiniPlayerDock(
+    playback: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onOpen: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    val video = playback.activeVideo ?: return
+    val fraction = if (progress.durationMs > 0L) progress.positionMs.toFloat() / progress.durationMs.toFloat() else 0f
+    MiniPlayer(
+        video = video,
+        isPlaying = playback.isPlaying,
+        progress = fraction,
+        onOpen = onOpen,
+        onTogglePlay = onTogglePlay,
+        onClose = onClose,
+    )
 }

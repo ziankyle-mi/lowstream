@@ -17,7 +17,6 @@ import dev.lowstream.app.ui.components.HistoryStrip
 import dev.lowstream.app.ui.components.NavRow
 import dev.lowstream.app.ui.components.SectionLabel
 import dev.lowstream.app.ui.components.StorageBar
-import dev.lowstream.app.ui.components.TopBar
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 
 @Composable
@@ -42,37 +41,36 @@ fun SavedScreen(
             .fillMaxSize()
             .background(colors.surface),
     ) {
-        TopBar(title = "Saved")
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
         ) {
             if (history.isNotEmpty()) {
-                SectionLabel("Recent History", uppercase = false)
+                SectionLabel("Recent", uppercase = false)
                 HistoryStrip(items = history.take(10), onClick = onHistoryVideoClick)
-                Spacer(Modifier.height(14.dp))
-                HairlineRule(modifier = Modifier.padding(horizontal = 22.dp))
+                Spacer(Modifier.height(16.dp))
+                HairlineRule(modifier = Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
             }
 
             NavRow(
                 title = "Downloads",
-                subtitle = "$downloadsCount ${if (downloadsCount == 1) "file" else "files"}",
+                trailingText = "$downloadsCount",
                 onClick = onOpenDownloads,
             )
             NavRow(
                 title = "Watch Later",
-                subtitle = "$watchLaterCount ${if (watchLaterCount == 1) "video" else "videos"}",
+                trailingText = "$watchLaterCount",
                 onClick = onOpenWatchLater,
             )
             NavRow(
                 title = "Playlists",
-                subtitle = "$playlistsCount ${if (playlistsCount == 1) "list" else "lists"}",
+                trailingText = "$playlistsCount",
                 onClick = onOpenPlaylists,
             )
             NavRow(
                 title = "Audio Bookmarks",
-                subtitle = "$bookmarksCount ${if (bookmarksCount == 1) "clip" else "clips"}",
+                trailingText = "$bookmarksCount",
                 onClick = onOpenBookmarks,
             )
 

@@ -1,7 +1,6 @@
 package dev.lowstream.app.ui.channel
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,10 +26,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.lowstream.app.model.ChannelItem
@@ -51,6 +55,7 @@ import dev.lowstream.app.ui.components.VideoRow
 import dev.lowstream.app.ui.theme.InterFontFamily
 import dev.lowstream.app.ui.theme.JetBrainsMonoFamily
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
+import dev.lowstream.app.ui.theme.tactileClickable
 
 @Composable
 fun ChannelScreen(
@@ -59,6 +64,7 @@ fun ChannelScreen(
     onRetry: () -> Unit,
     onPlaylist: (PlaylistSummary) -> Unit,
     onQueue: (VideoItem) -> Unit,
+    onMore: (VideoItem) -> Unit,
     playlists: List<PlaylistSummary>,
     isSubscribed: Boolean,
     onBack: () -> Unit,
@@ -67,6 +73,7 @@ fun ChannelScreen(
     onVideoClick: (VideoItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val haptics = LocalHapticFeedback.current
     val videos = state.results.videos
     var selectedTab by rememberSaveable(channel.url) { mutableIntStateOf(0) }
     val tabs = listOf("Videos", "Playlists", "About")
@@ -75,6 +82,7 @@ fun ChannelScreen(
         TopBar(
             title = "",
             isSubScreen = true,
+            showDivider = false,
             onBack = onBack,
             actions = {
                 TopBarIconButton(IconKind.SEARCH, contentDescription = "Search", onClick = onSearchClick)
@@ -96,7 +104,8 @@ fun ChannelScreen(
                     color = colors.ink,
                     fontFamily = InterFontFamily,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.02).em,
                 )
                 val meta = listOfNotNull(
                     channel.subscriberCount.takeIf { it >= 0L }?.let {
@@ -113,25 +122,31 @@ fun ChannelScreen(
             Box(
                 modifier = Modifier
                     .sizeIn(minHeight = 48.dp)
-                    .clickable(role = Role.Button, onClick = onToggleSubscribe),
+                    .tactileClickable(role = Role.Button, scale = 0.96f) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSubscribe()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = if (isSubscribed) "Subscribed" else "Subscribe",
-                    color = if (isSubscribed) colors.surface else colors.ink,
+                    color = if (isSubscribed) colors.muted else colors.ink,
                     fontFamily = InterFontFamily,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSubscribed) FontWeight.Normal else FontWeight.SemiBold,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (isSubscribed) colors.ink else colors.surface)
-                        .border(1.dp, colors.ink, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 6.dp)
+                        .drawBehind {
+                            if (!isSubscribed) {
+                                val y = size.height + 4.dp.toPx()
+                                drawLine(colors.ink, Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx())
+                            }
+                        },
                 )
             }
         }
 
-        ChipRow(tabs, tabs[selectedTab], { selectedTab = tabs.indexOf(it) })
+        ChipRow(tabs, tabs[selectedTab], { selectedTab = tabs.indexOf(it) }, showDivider = false)
         when {
             state.failed && state.results.next == null ->
                 EmptyState("Channel unavailable", "Check your connection and try again.", "Retry", onRetry)
@@ -139,16 +154,16 @@ fun ChannelScreen(
             selectedTab == 0 -> {
                 if (videos.isEmpty() && state.results.next == null) EmptyState("No videos", "This channel has no public videos available.")
                 else LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(videos, key = { it.id }) { v ->
-                        VideoRow(video = v, onClick = { onVideoClick(v) }, onQueue = { onQueue(v) })
+                    items(videos, key = { it.id }, contentType = { "video" }) { v ->
+                        VideoRow(video = v, onClick = { onVideoClick(v) }, onQueue = { onQueue(v) }, onMore = { onMore(v) })
                     }
-                    item { MoreResults(state) }
+                    item(key = "channel_more", contentType = "more") { MoreResults(state) }
                 }
             }
             selectedTab == 1 -> {
                 if (playlists.isEmpty()) EmptyState("No playlists", "No public playlists found for this channel.")
                 else LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(playlists, key = { it.url }) { p ->
+                    items(playlists, key = { it.url }, contentType = { "playlist" }) { p ->
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onPlaylist(p) }
                                 .padding(horizontal = 22.dp, vertical = 14.dp),
@@ -159,10 +174,10 @@ fun ChannelScreen(
                                 model = p.thumbnailUrl,
                                 contentDescription = p.name,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.width(120.dp).aspectRatio(16f / 10f).clip(RoundedCornerShape(6.dp)).background(colors.soft),
+                                modifier = Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(colors.soft),
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(p.name, color = colors.ink, fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(p.name, color = colors.ink, fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text("${p.streamCount} videos", color = colors.muted, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
                             }
                         }

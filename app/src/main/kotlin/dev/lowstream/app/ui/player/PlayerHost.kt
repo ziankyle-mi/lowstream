@@ -9,6 +9,7 @@ import dev.lowstream.app.AppContainer
 import dev.lowstream.app.model.ChannelItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.model.audioTracks
 import dev.lowstream.app.model.downloadSource
 import dev.lowstream.app.playback.PlaybackUiState
 import dev.lowstream.app.ui.PlayerOverlay
@@ -27,6 +28,8 @@ fun PlayerHost(
     onRequestNotificationPermission: () -> Unit,
     backToVideo: () -> Unit,
     playVideo: (VideoItem, Long, Boolean) -> Unit,
+    onQueue: (VideoItem) -> Unit,
+    onMore: (VideoItem) -> Unit,
     openChannel: (ChannelItem) -> Unit,
     toggleSubscription: (ChannelItem) -> Unit,
     onDownloads: () -> Unit,
@@ -38,6 +41,7 @@ fun PlayerHost(
     val subs by container.repo.subscriptions.collectAsStateWithLifecycle()
     val watchLater by container.repo.watchLater.collectAsStateWithLifecycle()
     val downloads by container.repo.downloads.collectAsStateWithLifecycle()
+    val progress by container.playback.progress.collectAsStateWithLifecycle()
     val isSub = subs.any { it.url == active.channelUrl }
     val channel = ChannelItem(
         id = active.channelUrl.hashCode().toUInt().toString(16),
@@ -67,11 +71,12 @@ fun PlayerHost(
     when (if (inPip) PlayerOverlay.VIDEO else overlay) {
         PlayerOverlay.AUDIO -> AudioPlayerScreen(
             playback = playback,
+            progress = progress,
             onCollapse = backToVideo,
             canReturnToVideo = !playback.audioFile || isOnline,
             downloadLabel = downloadLabel,
             onDownload = ::downloadAction,
-            onRetry = { playVideo(active, playback.positionMs, true) },
+            onRetry = { playVideo(active, progress.positionMs, true) },
             onOpenQueue = { onOverlay(PlayerOverlay.QUEUE) },
             onTogglePlay = container.playback::togglePlayPause,
             onSeek = container.playback::seekTo,
@@ -81,12 +86,13 @@ fun PlayerHost(
             onNext = container.playback::playNextInQueue,
             onBookmark = {
                 scope.launch {
-                    container.repo.addBookmark(active, playback.positionMs)
+                    container.repo.addBookmark(active, progress.positionMs)
                 }
             },
         )
         PlayerOverlay.QUEUE -> UpNextScreen(
             playback = playback,
+            progress = progress,
             onClose = { onOverlay(if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO) },
             onPlayItem = { playVideo(it, 0L, playback.audioOnly) },
             onMoveUp = { idx -> container.playback.moveQueueItem(idx, idx - 1) },
@@ -95,6 +101,7 @@ fun PlayerHost(
         )
         else -> PlayerScreen(
             playback = playback,
+            progress = progress,
             player = container.playback.mediaController,
             prefs = prefs,
             isSubscribed = isSub,
@@ -109,6 +116,7 @@ fun PlayerHost(
             onToggleFullscreen = onToggleFullscreen,
             onTogglePlay = container.playback::togglePlayPause,
             onSeek = container.playback::seekTo,
+            onSeekBy = container.playback::seekBy,
             onChapterClick = container.playback::seekTo,
             onChannelClick = {
                 if (channel.url.isNotBlank()) {
@@ -122,6 +130,8 @@ fun PlayerHost(
                 onOverlay(PlayerOverlay.AUDIO)
             },
             onCaption = container.playback::setCaption,
+            audioTracks = playback.details?.audioOptions?.audioTracks().orEmpty(),
+            onAudioTrack = container.playback::setAudioTrack,
             onOpenQueue = { onOverlay(PlayerOverlay.QUEUE) },
             onDownload = ::downloadAction,
             onToggleSave = { onSave(active) },
@@ -129,7 +139,10 @@ fun PlayerHost(
             onSelectQuality = container.playback::setQuality,
             onBackgroundAudioChange = container.prefs::setBackgroundAudio,
             onSponsorBlockChange = container.prefs::setSponsorBlockEnabled,
-            onRetry = { playVideo(active, playback.positionMs, false) },
+            onRetry = { playVideo(active, progress.positionMs, false) },
+            onPlayRelated = { playVideo(it, 0L, false) },
+            onQueueRelated = onQueue,
+            onMoreRelated = onMore,
         )
     }
 }

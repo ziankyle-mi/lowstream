@@ -2,9 +2,13 @@ package dev.lowstream.app.ui.player
 
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,24 +29,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -58,28 +70,35 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import dev.lowstream.app.model.AppPrefs
+import dev.lowstream.app.model.AudioOption
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.SubtitleOption
+import dev.lowstream.app.model.VideoItem
 import dev.lowstream.app.model.playableVideos
+import dev.lowstream.app.playback.PlaybackProgress
 import dev.lowstream.app.playback.PlaybackUiState
 import dev.lowstream.app.ui.components.ChannelAvatar
 import dev.lowstream.app.ui.components.EmptyState
-import dev.lowstream.app.ui.components.GrayscaleFilter
 import dev.lowstream.app.ui.components.HairlineRule
 import dev.lowstream.app.ui.components.IconKind
 import dev.lowstream.app.ui.components.LowIcon
 import dev.lowstream.app.ui.components.LowstreamSeekBar
+import dev.lowstream.app.ui.components.VideoRow
 import dev.lowstream.app.ui.theme.InterFontFamily
 import dev.lowstream.app.ui.theme.JetBrainsMonoFamily
+import dev.lowstream.app.ui.theme.LowEase
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
+import dev.lowstream.app.ui.theme.tactileClickable
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     playback: PlaybackUiState,
+    progress: PlaybackProgress,
     player: Player?,
     prefs: AppPrefs,
     isSubscribed: Boolean,
@@ -91,11 +110,14 @@ fun PlayerScreen(
     onToggleFullscreen: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
+    onSeekBy: (Long) -> Unit,
     onChapterClick: (Long) -> Unit,
     onChannelClick: () -> Unit,
     onToggleSubscribe: () -> Unit,
     onOpenAudioPlayer: () -> Unit,
     onCaption: (SubtitleOption?) -> Unit,
+    audioTracks: List<AudioOption>,
+    onAudioTrack: (AudioOption) -> Unit,
     onOpenQueue: () -> Unit,
     onDownload: () -> Unit,
     onToggleSave: () -> Unit,
@@ -104,13 +126,31 @@ fun PlayerScreen(
     onBackgroundAudioChange: (Boolean) -> Unit,
     onSponsorBlockChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
+    onPlayRelated: (VideoItem) -> Unit,
+    onQueueRelated: (VideoItem) -> Unit,
+    onMoreRelated: (VideoItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val video = playback.activeVideo ?: return
+    val relatedVideos = remember(playback.details?.relatedVideos, video.id) {
+        playback.details?.relatedVideos.orEmpty().filter { it.id != video.id }.take(12)
+    }
     var showSheet by remember(video.id) { mutableStateOf(false) }
+    var sheetTab by remember(video.id) { mutableStateOf(PlaybackTab.SPEED) }
+    var showDescription by remember(video.id) { mutableStateOf(false) }
+    var seekFlash by remember(video.id) { mutableStateOf<String?>(null) }
+    var seekFlashToken by remember(video.id) { mutableStateOf(0) }
     var visible by remember(video.id, isFullscreen) { mutableStateOf(true) }
     val accessibility = LocalAccessibilityManager.current
     var seeking by remember(video.id, isFullscreen) { mutableStateOf(false) }
+    LaunchedEffect(seekFlashToken) {
+        if (seekFlash != null) {
+            delay(750L)
+            seekFlash = null
+        }
+    }
     LaunchedEffect(visible, playback.isPlaying, isFullscreen, seeking) {
         if (visible && playback.isPlaying && !seeking) {
             delay(accessibility?.calculateRecommendedTimeoutMillis(3500L, containsControls = true) ?: 3500L)
@@ -118,16 +158,27 @@ fun PlayerScreen(
         }
     }
     val controls = !inPip && !showSheet && (visible || !playback.isPlaying || playback.error != null)
-    var dragY by remember { mutableFloatStateOf(0f) }
+    val collapseOffset = remember { Animatable(0f) }
+    val collapseThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+    var crossedThreshold by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                if (!isFullscreen && !inPip && collapseOffset.value > 0f) {
+                    translationY = collapseOffset.value
+                    alpha = 1f - (collapseOffset.value / (collapseThresholdPx * 4f)).coerceIn(0f, 0.25f)
+                }
+            },
+    ) {
         val videoHeightLimit = maxHeight * .58f
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(if (isFullscreen) Color.Black else colors.surface),
         ) {
-            // 16:9 full-bleed video surface with grayscale title art fallback
+            // 16:9 full-bleed video surface with thumbnail fallback
             Box(
                 modifier = Modifier
                     .then(
@@ -135,28 +186,71 @@ fun PlayerScreen(
                         else Modifier.fillMaxWidth().heightIn(max = videoHeightLimit).aspectRatio(16f / 9f),
                     )
                     .background(Color.Black)
-                    .pointerInput(isFullscreen) {
-                        if (!isFullscreen) {
+                    .pointerInput(isFullscreen, inPip) {
+                        if (!isFullscreen && !inPip) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (dragY > 64.dp.toPx()) onCollapse()
-                                    dragY = 0f
+                                    val shouldCollapse = collapseOffset.value >= collapseThresholdPx
+                                    crossedThreshold = false
+                                    if (shouldCollapse) {
+                                        scope.launch { collapseOffset.snapTo(0f) }
+                                        onCollapse()
+                                    } else {
+                                        scope.launch { collapseOffset.animateTo(0f, tween(180, easing = LowEase)) }
+                                    }
                                 },
-                                onDragCancel = { dragY = 0f },
-                                onVerticalDrag = { _, delta -> dragY += delta },
+                                onDragCancel = {
+                                    crossedThreshold = false
+                                    scope.launch { collapseOffset.animateTo(0f, tween(180, easing = LowEase)) }
+                                },
+                                onVerticalDrag = { _, delta ->
+                                    val next = (collapseOffset.value + delta).coerceIn(0f, collapseThresholdPx * 2.4f)
+                                    if (next >= collapseThresholdPx && !crossedThreshold) {
+                                        crossedThreshold = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (next < collapseThresholdPx && crossedThreshold) {
+                                        crossedThreshold = false
+                                    }
+                                    scope.launch { collapseOffset.snapTo(next) }
+                                },
                             )
                         }
                     }
-                    .then(if (playback.isPlaying && !inPip) Modifier.clickable(
-                        role = Role.Button,
-                        onClickLabel = if (controls) "Hide controls" else "Show controls",
-                    ) { visible = !controls } else Modifier),
+                    .semantics {
+                        if (playback.isPlaying && !inPip) {
+                            onClick(label = if (controls) "Hide controls" else "Show controls") {
+                                visible = !controls
+                                true
+                            }
+                        }
+                    }
+                    .pointerInput(isFullscreen, inPip, playback.isPlaying, playback.error) {
+                        if (!inPip) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (playback.isPlaying && playback.error == null) {
+                                        visible = !visible
+                                    }
+                                },
+                                onDoubleTap = { offset ->
+                                    if (playback.error == null && !playback.isLoading) {
+                                        val forward = offset.x >= size.width / 2f
+                                        onSeekBy(if (forward) 10_000L else -10_000L)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        seekFlash = if (forward) "+10s" else "-10s"
+                                        seekFlashToken++
+                                    }
+                                },
+                            )
+                        }
+                    },
             ) {
                 if (player != null && !playback.audioOnly && !playback.isLoading && playback.error == null) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
                                 useController = false
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -176,12 +270,36 @@ fun PlayerScreen(
                         model = video.thumbnailUrl,
                         contentDescription = video.title,
                         contentScale = ContentScale.Crop,
-                        colorFilter = GrayscaleFilter,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
 
-                if (controls) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = seekFlash != null && !inPip,
+                    modifier = Modifier.align(if (seekFlash == "-10s") Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 36.dp),
+                    enter = fadeIn(tween(110, easing = LowEase)),
+                    exit = fadeOut(tween(180, easing = LowEase)),
+                ) {
+                    Text(
+                        text = seekFlash.orEmpty(),
+                        color = Color.White,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controls,
+                    modifier = Modifier,
+                    enter = fadeIn(tween(160, easing = LowEase)),
+                    exit = fadeOut(tween(140, easing = LowEase)),
+                ) {
                     Column(Modifier.fillMaxSize().then(if (isFullscreen) Modifier.safeDrawingPadding() else Modifier)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.56f))
@@ -191,28 +309,79 @@ fun PlayerScreen(
                             OverlayButton(IconKind.CHEVRON_DOWN, if (isFullscreen) "Exit fullscreen" else "Minimize",
                                 if (isFullscreen) onToggleFullscreen else onCollapse)
                             Row {
-                                if (isFullscreen) OverlayButton(IconKind.SETTINGS, "Playback settings") { showSheet = true }
+                                if (isFullscreen) OverlayButton(IconKind.SETTINGS, "Playback settings", onClick = { showSheet = true })
                                 OverlayButton(IconKind.QUEUE, "Up next", onOpenQueue)
-                                if (!isFullscreen) OverlayButton(IconKind.FULLSCREEN, "Fullscreen", onToggleFullscreen)
+                                OverlayButton(
+                                    icon = if (isFullscreen) IconKind.FULLSCREEN_EXIT else IconKind.FULLSCREEN,
+                                    label = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                                    onClick = onToggleFullscreen,
+                                )
                             }
                         }
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             when {
                                 playback.error != null && isFullscreen -> Text("Retry playback",
                                     color = Color.White, modifier = Modifier.background(Color.Black)
-                                        .clickable(role = Role.Button, onClick = onRetry).padding(16.dp))
+                                        .tactileClickable(role = Role.Button, onClick = onRetry).padding(16.dp))
                                 playback.error != null -> Unit
-                                playback.isLoading || playback.isBuffering -> Text("Loading…",
+                                playback.isLoading || playback.isBuffering -> Text("Buffering…",
                                     color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .7f)).padding(8.dp))
                                 else -> Box(Modifier.background(Color.Black.copy(alpha = .62f), RoundedCornerShape(50))) {
                                     OverlayButton(if (playback.isPlaying) IconKind.PAUSE else IconKind.PLAY,
-                                        if (playback.isPlaying) "Pause" else "Play", onTogglePlay)
+                                        if (playback.isPlaying) "Pause" else "Play", onTogglePlay, scale = 0.93f)
+                                }
+                            }
+                        }
+                        if (playback.error == null) {
+                            val qualityLabels = playback.details?.playableVideos()
+                                ?.map { it.label }?.distinct().orEmpty()
+                            val captionsAvailable = !playback.details?.subtitles.isNullOrEmpty()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                QuickControl(
+                                    label = Formatters.speedLabel(playback.playbackSpeed),
+                                    description = "Playback speed ${Formatters.speedLabel(playback.playbackSpeed)}",
+                                    active = playback.playbackSpeed != 1.0f,
+                                ) { sheetTab = PlaybackTab.SPEED; showSheet = true }
+                                if (captionsAvailable) {
+                                    QuickControl(
+                                        label = "CC",
+                                        description = "Captions, ${playback.caption?.label ?: "off"}",
+                                        active = playback.caption != null,
+                                    ) { sheetTab = PlaybackTab.CAPTIONS; showSheet = true }
+                                }
+                                if (qualityLabels.isNotEmpty()) {
+                                    QuickControl(
+                                        label = playback.selectedQuality,
+                                        description = "Quality, ${playback.selectedQuality}",
+                                    ) { sheetTab = PlaybackTab.QUALITY; showSheet = true }
+                                }
+                                if (audioTracks.size > 1) {
+                                    QuickControl(
+                                        label = "Audio",
+                                        description = "Audio track, ${playback.audioTrack?.displayLabel ?: "Original"}",
+                                    ) { sheetTab = PlaybackTab.AUDIO; showSheet = true }
                                 }
                             }
                         }
                         if (isFullscreen && playback.error == null) {
-                            LowstreamSeekBar(playback.positionMs, playback.durationMs, playback.chapters, onSeek,
-                                modifier = Modifier.background(colors.surface), onDrag = { seeking = it })
+                            LowstreamSeekBar(
+                                positionMs = progress.positionMs,
+                                durationMs = progress.durationMs,
+                                chapters = playback.chapters,
+                                onSeek = onSeek,
+                                showInlineTime = false,
+                                inkColor = Color(0xFFECEAE3),
+                                ruleColor = Color.White.copy(alpha = 0.32f),
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.56f)),
+                                onDrag = { seeking = it },
+                            )
                         }
                     }
                 }
@@ -220,10 +389,10 @@ fun PlayerScreen(
 
             if (isFullscreen || inPip) return@Column
 
-            // Seek bar with inline mono timestamp (mockup 02)
+            // Seek bar with inline mono timestamp
             LowstreamSeekBar(
-                positionMs = playback.positionMs,
-                durationMs = playback.durationMs,
+                positionMs = progress.positionMs,
+                durationMs = progress.durationMs,
                 chapters = playback.chapters,
                 onSeek = onSeek,
                 showInlineTime = true,
@@ -232,12 +401,12 @@ fun PlayerScreen(
 
             if (playback.error != null) {
                 LazyColumn(Modifier.weight(1f)) {
-                    item {
+                    item(key = "playback_error", contentType = "error") {
                         EmptyState(
-                            title = "Playback error",
+                            title = playback.errorTitle ?: "Playback error",
                             subtitle = playback.error,
-                            actionLabel = "Retry",
-                            onAction = onRetry,
+                            actionLabel = if (playback.canRetry) "Retry" else null,
+                            onAction = if (playback.canRetry) onRetry else null,
                         )
                     }
                 }
@@ -245,17 +414,17 @@ fun PlayerScreen(
             }
 
             LazyColumn(modifier = Modifier.weight(1f)) {
-                item {
+                item(key = "player_header_${video.id}", contentType = "header") {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Video Title
                         Text(
                             text = video.title,
                             color = colors.ink,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                             lineHeight = 25.sp,
-                            letterSpacing = (-0.02).em,
+                            letterSpacing = (-0.03).em,
                             modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp),
                         )
                         Spacer(Modifier.height(12.dp))
@@ -276,7 +445,7 @@ fun PlayerScreen(
                                     color = colors.ink,
                                     fontFamily = InterFontFamily,
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -294,30 +463,36 @@ fun PlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .sizeIn(minHeight = 48.dp)
-                                    .clickable(role = Role.Button, onClick = onToggleSubscribe),
+                                    .tactileClickable(role = Role.Button, scale = 0.96f) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleSubscribe()
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = if (isSubscribed) "Subscribed" else "Subscribe",
-                                    color = if (isSubscribed) colors.surface else colors.ink,
+                                    color = if (isSubscribed) colors.muted else colors.ink,
                                     fontFamily = InterFontFamily,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSubscribed) FontWeight.Normal else FontWeight.SemiBold,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(if (isSubscribed) colors.ink else colors.surface)
-                                        .border(1.dp, colors.ink, RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        .padding(horizontal = 6.dp)
+                                        .drawBehind {
+                                            if (!isSubscribed) {
+                                                val y = size.height + 4.dp.toPx()
+                                                drawLine(colors.ink, Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx())
+                                            }
+                                        },
                                 )
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
 
-                        HairlineRule(Modifier.padding(horizontal = 22.dp))
                         FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             if (playback.isOfflineFile || !playback.details?.audioOptions.isNullOrEmpty()) {
                                 ActionCell("Audio", onClick = onOpenAudioPlayer)
@@ -325,9 +500,10 @@ fun PlayerScreen(
                             ActionCell(Formatters.speedLabel(playback.playbackSpeed), onClick = { showSheet = true },
                                 description = "Playback settings")
                             if (downloadLabel != null) ActionCell(downloadLabel, onClick = onDownload)
-                            ActionCell(if (isSaved) "Saved" else "Save", onClick = onToggleSave)
+                            ActionCell(if (isSaved) "Saved" else "Save", active = isSaved, onClick = onToggleSave)
                         }
-                        HairlineRule(Modifier.padding(horizontal = 22.dp))
+                        Spacer(Modifier.height(8.dp))
+                        HairlineRule(Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
 
                         // Chapters Header
                         if (playback.chapters.isNotEmpty()) {
@@ -343,7 +519,7 @@ fun PlayerScreen(
                                     color = colors.ink,
                                     fontFamily = InterFontFamily,
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
                                     text = String.format(Locale.US, "(%02d)", playback.chapters.size),
@@ -357,8 +533,12 @@ fun PlayerScreen(
                 }
 
                 if (playback.chapters.isNotEmpty()) {
-                    itemsIndexed(playback.chapters) { idx, chapter ->
-                        val isActive = idx == playback.activeChapterIndex
+                    itemsIndexed(
+                        playback.chapters,
+                        key = { idx, ch -> "ch_${ch.startMs}_$idx" },
+                        contentType = { _, _ -> "chapter" },
+                    ) { idx, chapter ->
+                        val isActive = idx == progress.activeChapterIndex
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -395,9 +575,50 @@ fun PlayerScreen(
                             )
                         }
                     }
+                    val desc = playback.details?.description.orEmpty()
+                    if (desc.isNotBlank()) {
+                        item(key = "player_desc", contentType = "description") {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                HairlineRule(Modifier.padding(horizontal = 22.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .sizeIn(minHeight = 48.dp)
+                                        .tactileClickable(scale = 0.99f, role = Role.Button) { showDescription = !showDescription }
+                                        .padding(horizontal = 22.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Description",
+                                        color = colors.ink,
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (showDescription) "Hide" else "Show",
+                                        color = colors.muted,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                if (showDescription) {
+                                    Text(
+                                        text = desc,
+                                        color = colors.muted,
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     // Show description cleanly when there are no chapters
-                    item {
+                    item(key = "player_details", contentType = "description") {
                         val desc = playback.details?.description.orEmpty()
                         Column(modifier = Modifier.padding(22.dp)) {
                             Text(
@@ -405,7 +626,7 @@ fun PlayerScreen(
                                 color = colors.ink,
                                 fontFamily = InterFontFamily,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
@@ -421,7 +642,48 @@ fun PlayerScreen(
                     }
                 }
 
-                item {
+                if (relatedVideos.isNotEmpty()) {
+                    item(key = "related_header", contentType = "section_header") {
+                        Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            HairlineRule(Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Up Next",
+                                    color = colors.ink,
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "(%02d)", relatedVideos.size),
+                                    color = colors.muted,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    }
+                    items(
+                        relatedVideos,
+                        key = { "rel_${it.id}" },
+                        contentType = { "video" },
+                    ) { related ->
+                        VideoRow(
+                            video = related,
+                            onClick = { onPlayRelated(related) },
+                            onQueue = { onQueueRelated(related) },
+                            onMore = { onMoreRelated(related) },
+                        )
+                    }
+                }
+
+                item(key = "player_end_pad", contentType = "spacer") {
                     Spacer(Modifier.height(28.dp))
                 }
             }
@@ -430,9 +692,13 @@ fun PlayerScreen(
 
     if (showSheet && !inPip) {
         PlaybackSettingsSheet(
+            initialTab = sheetTab,
             currentSpeed = playback.playbackSpeed,
             currentQuality = playback.selectedQuality,
             qualities = playback.details?.playableVideos()?.map { it.label }?.distinct().orEmpty(),
+            audioTracks = audioTracks,
+            audioTrack = playback.audioTrack,
+            onAudioTrack = onAudioTrack,
             captions = playback.details?.subtitles.orEmpty(),
             caption = playback.caption,
             onCaption = onCaption,
@@ -448,28 +714,76 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun OverlayButton(icon: IconKind, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+private fun OverlayButton(icon: IconKind, label: String, onClick: () -> Unit, scale: Float = 0.985f) {
+    Box(
+        Modifier.size(48.dp).tactileClickable(role = Role.Button, scale = scale, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         LowIcon(icon, label, size = 22.dp, tint = Color.White)
     }
 }
 
 @Composable
-private fun ActionCell(label: String, onClick: () -> Unit, description: String? = null) {
+private fun QuickControl(
+    label: String,
+    description: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val ink = if (active) Color.White else Color.White.copy(alpha = 0.72f)
     Box(
         modifier = Modifier
-            .sizeIn(minHeight = 48.dp, minWidth = 48.dp)
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
+            .tactileClickable(role = Role.Button, scale = 0.96f, onClickLabel = description, onClick = onClick)
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                color = ink,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+            Box(
+                Modifier
+                    .padding(top = 4.dp)
+                    .sizeIn(minWidth = 20.dp, minHeight = 2.dp)
+                    .background(if (active) Color.White else Color.Transparent),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionCell(
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    description: String? = null,
+) {
+    val colors = LowstreamThemeTokens.colors
+    Box(
+        modifier = Modifier
+            .sizeIn(minHeight = 48.dp)
+            .tactileClickable(role = Role.Button, scale = 0.97f, onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Text(
             text = label,
-            color = LowstreamThemeTokens.colors.ink,
+            color = if (active) colors.ink else colors.muted,
             fontFamily = InterFontFamily,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Start,
             maxLines = 1,
+            modifier = Modifier.drawBehind {
+                if (active) {
+                    val y = size.height + 4.dp.toPx()
+                    drawLine(colors.ink, Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx())
+                }
+            },
         )
     }
 }

@@ -49,6 +49,7 @@ fun SubscriptionsScreen(
     channels: List<ChannelItem>,
     extractor: YouTubeExtractor,
     onQueue: (VideoItem) -> Unit,
+    onMore: (VideoItem) -> Unit,
     onBack: () -> Unit,
     onChannelClick: (ChannelItem) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
@@ -151,11 +152,13 @@ fun SubscriptionsScreen(
                 "Refresh", { revision++ },
             )
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                if (failed > 0) item { SectionLabel("Some channels didn't load", uppercase = false) }
+                if (failed > 0) item(key = "subs_partial_warn", contentType = "label") {
+                    SectionLabel("Some channels didn't load", uppercase = false)
+                }
                 groups.forEach { (label, group) ->
-                    item { SectionLabel(label, uppercase = false) }
-                    items(group, key = { it.id }) { v ->
-                        VideoRow(video = v, onClick = { onVideoClick(v) }, onQueue = { onQueue(v) })
+                    item(key = "group_$label", contentType = "label") { SectionLabel(label, uppercase = false) }
+                    items(group, key = { it.id }, contentType = { "video" }) { v ->
+                        VideoRow(video = v, onClick = { onVideoClick(v) }, onQueue = { onQueue(v) }, onMore = { onMore(v) })
                     }
                 }
             }

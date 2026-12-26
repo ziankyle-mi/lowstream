@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -18,13 +19,17 @@ import dev.lowstream.app.data.db.LocalRepository
 import dev.lowstream.app.data.extractor.SponsorBlockClient
 import dev.lowstream.app.data.extractor.YouTubeExtractor
 import dev.lowstream.app.data.prefs.PrefsStore
+import dev.lowstream.app.model.AudioOption
 import dev.lowstream.app.model.Chapter
 import dev.lowstream.app.model.SponsorSegment
+import dev.lowstream.app.model.StreamAttempt
 import dev.lowstream.app.model.StreamDetails
 import dev.lowstream.app.model.SubtitleOption
 import dev.lowstream.app.model.VideoItem
-import dev.lowstream.app.model.atQuality
-import dev.lowstream.app.model.playableVideos
+import dev.lowstream.app.model.audioTracks
+import dev.lowstream.app.model.classifyPlaybackError
+import dev.lowstream.app.model.originalAudioLanguage
+import dev.lowstream.app.model.playbackAttempts
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -40,25 +45,34 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** Continuous playback readouts, kept separate so browse screens never recompose on ticks. */
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val activeChapterIndex: Int = -1,
+)
+
+@Immutable
 data class PlaybackUiState(
     val activeVideo: VideoItem? = null,
     val details: StreamDetails? = null,
     val isLoading: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val selectedQuality: String = "1080p",
     val audioOnly: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val bitrateKbps: Int = 128,
     val chapters: List<Chapter> = emptyList(),
-    val activeChapterIndex: Int = -1,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val queue: List<VideoItem> = emptyList(),
+    val errorTitle: String? = null,
     val error: String? = null,
+    val canRetry: Boolean = true,
     val isOfflineFile: Boolean = false,
     val caption: SubtitleOption? = null,
+    val audioTrack: AudioOption? = null,
     val audioFile: Boolean = false,
     val lastSkipNotice: String? = null,
 )
@@ -76,14 +90,22 @@ class PlaybackController(
     private val sponsorBlock: SponsorBlockClient,
     private val repo: LocalRepository,
     private val prefs: PrefsStore,
+    private val isOnlineProvider: () -> Boolean = { true },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
     private var loadJob: Job? = null
     private var switchJob: Job? = null
+    private var fallbackJob: Job? = null
     private var lastSkippedStartMs: Long = -1L
     private var lastHistoryWriteMs: Long = 0L
+
+    private var activeAttempts: List<StreamAttempt> = emptyList()
+    private var attemptIndex: Int = 0
+    private var attemptResume: Boolean = true
+    private var attemptCaption: SubtitleOption? = null
+    private var attemptAudioTrack: AudioOption? = null
 
     private val _state = MutableStateFlow(
         PlaybackUiState(
@@ -92,6 +114,9 @@ class PlaybackController(
         ),
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
 
     val mediaController: Player? get() = controller
 
@@ -112,12 +137,43 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            _state.value = _state.value.copy(
-                isLoading = false,
-                isBuffering = false,
-                error = "Couldn’t play this stream. Try again.",
-            )
+            val current = _state.value
+            val details = current.details
+            val mc = controller
+            if (!current.isOfflineFile && details != null && mc != null && attemptIndex + 1 < activeAttempts.size) {
+                val resumePos = mc.currentPosition.coerceAtLeast(_progress.value.positionMs)
+                fallbackJob?.cancel()
+                fallbackJob = scope.launch {
+                    val recovered = tryAttemptsFrom(
+                        mc = mc,
+                        details = details,
+                        startIndex = attemptIndex + 1,
+                        audioOnly = current.audioOnly,
+                        startMs = resumePos,
+                        resume = attemptResume,
+                        caption = attemptCaption,
+                        selectedTrack = attemptAudioTrack,
+                    )
+                    if (!recovered) {
+                        surfaceError(error)
+                    }
+                }
+                return
+            }
+            surfaceError(error)
         }
+    }
+
+    private fun surfaceError(throwable: Throwable?) {
+        val info = classifyPlaybackError(throwable, isOnlineProvider())
+        _state.value = _state.value.copy(
+            isLoading = false,
+            isBuffering = false,
+            isPlaying = false,
+            errorTitle = info.title,
+            error = info.message,
+            canRetry = info.canRetry,
+        )
     }
 
     suspend fun ensureController(): MediaController {
@@ -137,19 +193,19 @@ class PlaybackController(
             while (isActive) {
                 val mc = controller
                 val current = _state.value
+                val playing = mc?.isPlaying == true
                 if (mc != null && current.activeVideo != null && !current.isLoading &&
                     current.error == null && mc.currentMediaItem?.mediaId == current.activeVideo.id
                 ) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0L }
-                        ?: ((_state.value.activeVideo?.durationSec ?: 0L) * 1000L)
-                    val chapters = _state.value.chapters
-                    val activeIdx = chapters.indexOfLast { it.startMs <= pos }
+                        ?: (current.activeVideo.durationSec * 1000L)
+                    val activeIdx = current.chapters.indexOfLast { it.startMs <= pos }
 
                     // SponsorBlock auto-skip
-                    var skipNotice = _state.value.lastSkipNotice
-                    if (prefs.state.value.sponsorBlockEnabled && mc.isPlaying) {
-                        val hit = _state.value.sponsorSegments.firstOrNull {
+                    var skipNotice = current.lastSkipNotice
+                    if (prefs.state.value.sponsorBlockEnabled && playing) {
+                        val hit = current.sponsorSegments.firstOrNull {
                             pos >= it.startMs && pos < it.endMs - 600L && it.startMs != lastSkippedStartMs
                         }
                         if (hit != null) {
@@ -159,23 +215,20 @@ class PlaybackController(
                         }
                     }
 
-                    _state.value = _state.value.copy(
-                        positionMs = pos,
-                        durationMs = dur,
-                        activeChapterIndex = activeIdx,
-                        isPlaying = mc.isPlaying,
-                        lastSkipNotice = skipNotice,
-                    )
+                    val next = PlaybackProgress(pos, dur, activeIdx)
+                    if (next != _progress.value) _progress.value = next
+                    if (current.isPlaying != playing || current.lastSkipNotice != skipNotice) {
+                        _state.value = current.copy(isPlaying = playing, lastSkipNotice = skipNotice)
+                    }
 
                     // Persist history every 5 seconds while playing
                     val now = System.currentTimeMillis()
-                    val v = _state.value.activeVideo
-                    if (v != null && mc.isPlaying && now - lastHistoryWriteMs > 5_000L) {
+                    if (playing && now - lastHistoryWriteMs > 5_000L) {
                         lastHistoryWriteMs = now
-                        scope.launch { repo.recordHistory(v, pos, dur) }
+                        scope.launch { repo.recordHistory(current.activeVideo, pos, dur) }
                     }
                 }
-                delay(400L)
+                delay(if (playing) 250L else 900L)
             }
         }
     }
@@ -199,6 +252,9 @@ class PlaybackController(
         savePosition()
         loadJob?.cancel()
         switchJob?.cancel()
+        fallbackJob?.cancel()
+        activeAttempts = emptyList()
+        attemptIndex = 0
         controller?.pause()
         controller?.clearMediaItems()
         lastSkippedStartMs = -1L
@@ -211,20 +267,21 @@ class PlaybackController(
             isPlaying = false,
             isBuffering = false,
             caption = null,
+            audioTrack = null,
             audioFile = false,
-            activeChapterIndex = -1,
             queue = if (enqueueRelated && _state.value.queue.none { it.id == video.id }) listOf(video) else _state.value.queue,
             isLoading = true,
+            errorTitle = null,
             error = null,
+            canRetry = true,
             audioOnly = targetAudioOnly,
             selectedQuality = targetQuality,
-            positionMs = startMs,
-            durationMs = video.durationSec * 1000L,
             chapters = emptyList(),
             sponsorSegments = emptyList(),
             isOfflineFile = false,
             lastSkipNotice = null,
         )
+        _progress.value = PlaybackProgress(startMs, video.durationSec * 1000L)
 
         loadJob = scope.launch {
             try {
@@ -235,8 +292,11 @@ class PlaybackController(
                     mc.setMediaItem(item, startMs)
                     mc.prepare()
                     mc.playWhenReady = resume
+                    mc.setPlaybackSpeed(_state.value.playbackSpeed)
                     _state.value = _state.value.copy(
-                        isLoading = false, isOfflineFile = true, audioFile = local.isAudioOnly,
+                        isLoading = false,
+                        isOfflineFile = true,
+                        audioFile = local.isAudioOnly,
                         selectedQuality = local.qualityLabel,
                     )
                 } else {
@@ -265,8 +325,7 @@ class PlaybackController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(isLoading = false, isBuffering = false,
-                    error = "Couldn't open this stream. Check your connection and retry.")
+                surfaceError(e)
             }
         }
     }
@@ -279,40 +338,142 @@ class PlaybackController(
         startMs: Long,
         resume: Boolean,
         caption: SubtitleOption?,
+        audioTrack: AudioOption? = null,
     ) {
-        val audio = details.audioOptions.firstOrNull()
-        val video = details.playableVideos().atQuality(quality)
-        val source = if (audioOnly) audio?.url else video?.url ?: details.hlsUrl
-        checkNotNull(source)
-        val selected = caption.takeUnless { audioOnly }
-        if (video?.isVideoOnly == true && !audioOnly) {
-            val bundle = Bundle().apply {
-                putString(PlayerService.KEY_VIDEO_URL, source)
-                putString(PlayerService.KEY_AUDIO_URL, requireNotNull(audio).url)
-                putLong(PlayerService.KEY_START_MS, startMs)
-                putString(PlayerService.KEY_TITLE, details.video.title)
-                putString(PlayerService.KEY_ARTIST, details.video.channelName)
-                putString(PlayerService.KEY_ARTWORK, details.video.thumbnailUrl)
-                putString("mediaId", details.video.id)
-                putBoolean("resume", resume)
-                putString("caption", selected?.url)
-                putString("language", selected?.languageCode)
-                putString("captionType", selected?.mimeType)
+        val tracks = details.audioOptions.audioTracks()
+        val selectedTrack = audioTrack ?: tracks.firstOrNull()
+        val attempts = details.playbackAttempts(quality, audioOnly, audioTrack)
+        check(attempts.isNotEmpty()) { "No playable streams available" }
+
+        activeAttempts = attempts
+        attemptResume = resume
+        attemptCaption = caption.takeUnless { audioOnly }
+        attemptAudioTrack = selectedTrack
+
+        val started = tryAttemptsFrom(
+            mc = mc,
+            details = details,
+            startIndex = 0,
+            audioOnly = audioOnly,
+            startMs = startMs,
+            resume = resume,
+            caption = attemptCaption,
+            selectedTrack = selectedTrack,
+        )
+        check(started) { "All stream fallbacks failed" }
+    }
+
+    private suspend fun tryAttemptsFrom(
+        mc: MediaController,
+        details: StreamDetails,
+        startIndex: Int,
+        audioOnly: Boolean,
+        startMs: Long,
+        resume: Boolean,
+        caption: SubtitleOption?,
+        selectedTrack: AudioOption?,
+    ): Boolean {
+        for (index in startIndex until activeAttempts.size) {
+            val attempt = activeAttempts[index]
+            attemptIndex = index
+            try {
+                executeAttempt(mc, details, attempt, audioOnly, startMs, resume, caption, selectedTrack)
+                return true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Continue to next fallback candidate
             }
-            val result = mc.sendCustomCommand(SessionCommand(PlayerService.CMD_SET_MERGED_SOURCE, Bundle.EMPTY), bundle).await()
-            check(result.resultCode == SessionResult.RESULT_SUCCESS)
-        } else {
-            val item = buildMediaItem(Uri.parse(source), details.video).buildUpon()
-            if (selected != null) item.setSubtitleConfigurations(listOf(mediaCaption(selected.url, selected.languageCode, selected.mimeType)))
-            if (!audioOnly && video == null) item.setMimeType(MimeTypes.APPLICATION_M3U8)
-            mc.setMediaItem(item.build(), startMs)
-            mc.prepare()
-            mc.playWhenReady = resume
         }
+        return false
+    }
+
+    private suspend fun executeAttempt(
+        mc: MediaController,
+        details: StreamDetails,
+        attempt: StreamAttempt,
+        audioOnly: Boolean,
+        startMs: Long,
+        resume: Boolean,
+        caption: SubtitleOption?,
+        selectedTrack: AudioOption?,
+    ) {
+        val preferredLang = when (attempt) {
+            is StreamAttempt.Hls -> attempt.preferredLanguage
+            is StreamAttempt.Merged -> attempt.audio.languageCode.orEmpty()
+            is StreamAttempt.Audio -> attempt.audio.languageCode.orEmpty()
+            is StreamAttempt.Progressive -> selectedTrack?.languageCode?.takeIf { it.isNotBlank() }
+                ?: details.originalAudioLanguage()
+        }
+        mc.sendCustomCommand(
+            SessionCommand(PlayerService.CMD_SET_AUDIO_LANGUAGE, Bundle.EMPTY),
+            Bundle().apply { putString(PlayerService.KEY_AUDIO_LANGUAGE, preferredLang) },
+        ).await()
+
+        when (attempt) {
+            is StreamAttempt.Merged -> {
+                val bundle = Bundle().apply {
+                    putString(PlayerService.KEY_VIDEO_URL, attempt.video.url)
+                    putString(PlayerService.KEY_AUDIO_URL, attempt.audio.url)
+                    putLong(PlayerService.KEY_START_MS, startMs)
+                    putString(PlayerService.KEY_TITLE, details.video.title)
+                    putString(PlayerService.KEY_ARTIST, details.video.channelName)
+                    putString(PlayerService.KEY_ARTWORK, details.video.thumbnailUrl)
+                    putString("mediaId", details.video.id)
+                    putBoolean("resume", resume)
+                    putString("caption", caption?.url)
+                    putString("language", caption?.languageCode)
+                    putString("captionType", caption?.mimeType)
+                }
+                val result = mc.sendCustomCommand(
+                    SessionCommand(PlayerService.CMD_SET_MERGED_SOURCE, Bundle.EMPTY),
+                    bundle,
+                ).await()
+                check(result.resultCode == SessionResult.RESULT_SUCCESS)
+            }
+            is StreamAttempt.Hls -> {
+                val item = buildMediaItem(Uri.parse(attempt.url), details.video).buildUpon()
+                    .setMimeType(MimeTypes.APPLICATION_M3U8)
+                if (caption != null) {
+                    item.setSubtitleConfigurations(listOf(mediaCaption(caption.url, caption.languageCode, caption.mimeType)))
+                }
+                mc.setMediaItem(item.build(), startMs)
+                mc.prepare()
+                mc.playWhenReady = resume
+            }
+            is StreamAttempt.Progressive -> {
+                val item = buildMediaItem(Uri.parse(attempt.video.url), details.video).buildUpon()
+                if (caption != null && !audioOnly) {
+                    item.setSubtitleConfigurations(listOf(mediaCaption(caption.url, caption.languageCode, caption.mimeType)))
+                }
+                mc.setMediaItem(item.build(), startMs)
+                mc.prepare()
+                mc.playWhenReady = resume
+            }
+            is StreamAttempt.Audio -> {
+                val item = buildMediaItem(Uri.parse(attempt.audio.url), details.video)
+                mc.setMediaItem(item, startMs)
+                mc.prepare()
+                mc.playWhenReady = resume
+            }
+        }
+
         mc.setPlaybackSpeed(_state.value.playbackSpeed)
+        val activeTrack = when (attempt) {
+            is StreamAttempt.Merged -> attempt.audio
+            is StreamAttempt.Audio -> attempt.audio
+            else -> selectedTrack
+        }
         _state.value = _state.value.copy(
-            isLoading = false, selectedQuality = video?.label ?: "Auto",
-            audioOnly = audioOnly, bitrateKbps = audio?.bitrateKbps ?: 0, caption = selected,
+            isLoading = false,
+            errorTitle = null,
+            error = null,
+            canRetry = true,
+            selectedQuality = attempt.qualityLabel,
+            audioOnly = audioOnly,
+            bitrateKbps = activeTrack?.bitrateKbps ?: attempt.bitrateKbps,
+            caption = caption,
+            audioTrack = activeTrack,
         )
     }
 
@@ -340,12 +501,14 @@ class PlaybackController(
     }
 
     fun seekTo(ms: Long) {
-        controller?.seekTo(ms.coerceAtLeast(0L))
-        _state.value = _state.value.copy(positionMs = ms.coerceAtLeast(0L))
+        val target = ms.coerceAtLeast(0L)
+        controller?.seekTo(target)
+        _progress.value = _progress.value.copy(positionMs = target)
     }
 
     fun seekBy(deltaMs: Long) {
-        val target = (_state.value.positionMs + deltaMs).coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
+        val cur = _progress.value
+        val target = (cur.positionMs + deltaMs).coerceIn(0L, cur.durationMs.coerceAtLeast(0L))
         seekTo(target)
     }
 
@@ -364,7 +527,7 @@ class PlaybackController(
         val state = _state.value
         if ((state.audioFile && !audioOnly) || (!state.isOfflineFile && state.details == null)) {
             val resume = state.isLoading || controller?.playWhenReady == true
-            state.activeVideo?.let { play(it, state.positionMs, audioOnly, resume = resume) }
+            state.activeVideo?.let { play(it, _progress.value.positionMs, audioOnly, resume = resume) }
             return
         }
         if (state.isOfflineFile) {
@@ -376,10 +539,13 @@ class PlaybackController(
 
     fun setCaption(caption: SubtitleOption?) = switchSource(caption = caption)
 
+    fun setAudioTrack(track: AudioOption) = switchSource(audioTrack = track)
+
     private fun switchSource(
         quality: String = _state.value.selectedQuality,
         audioOnly: Boolean = _state.value.audioOnly,
         caption: SubtitleOption? = _state.value.caption,
+        audioTrack: AudioOption? = _state.value.audioTrack,
     ) {
         val mc = controller ?: return
         val state = _state.value
@@ -387,14 +553,15 @@ class PlaybackController(
         val pos = mc.currentPosition.coerceAtLeast(0)
         val resume = mc.playWhenReady
         switchJob?.cancel()
-        _state.value = state.copy(isLoading = true, audioOnly = audioOnly, error = null)
+        fallbackJob?.cancel()
+        _state.value = state.copy(isLoading = true, audioOnly = audioOnly, errorTitle = null, error = null)
         switchJob = scope.launch {
             try {
-                applyStream(mc, details, quality, audioOnly, pos, resume, caption)
+                applyStream(mc, details, quality, audioOnly, pos, resume, caption, audioTrack)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(isLoading = false, error = "Stream unavailable. Try another quality.")
+                surfaceError(e)
             }
         }
     }
@@ -407,7 +574,10 @@ class PlaybackController(
         savePosition()
         loadJob?.cancel()
         switchJob?.cancel()
+        fallbackJob?.cancel()
         tickerJob?.cancel()
+        activeAttempts = emptyList()
+        attemptIndex = 0
         controller?.removeListener(playerListener)
         controller?.stop()
         controller?.clearMediaItems()
@@ -417,6 +587,7 @@ class PlaybackController(
             selectedQuality = prefs.state.value.defaultQuality,
             playbackSpeed = prefs.state.value.playbackSpeed,
         )
+        _progress.value = PlaybackProgress()
     }
 
     fun addToQueue(video: VideoItem) {
@@ -448,7 +619,7 @@ class PlaybackController(
     }
 
     fun playPreviousInQueue() {
-        if (_state.value.positionMs > 4_000L) {
+        if (_progress.value.positionMs > 4_000L) {
             seekTo(0L)
             return
         }

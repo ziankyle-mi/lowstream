@@ -14,8 +14,8 @@ class PrefsStore(context: Context) {
     val state: StateFlow<AppPrefs> = _state.asStateFlow()
 
     private fun readAll(): AppPrefs {
-        val themeStr = prefs.getString(KEY_THEME, ThemeMode.LIGHT.name) ?: ThemeMode.LIGHT.name
-        val theme = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.LIGHT)
+        val themeStr = prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name
+        val theme = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.SYSTEM)
         return AppPrefs(
             defaultQuality = prefs.getString(KEY_QUALITY, "1080p") ?: "1080p",
             backgroundAudio = prefs.getBoolean(KEY_BG_AUDIO, true),

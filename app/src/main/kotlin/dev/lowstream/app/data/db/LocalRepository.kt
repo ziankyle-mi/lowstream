@@ -81,6 +81,36 @@ class LocalRepository(private val context: Context) {
     fun isSubscribed(channelUrl: String): Boolean =
         _subscriptions.value.any { it.url == channelUrl }
 
+    /** Imports channels transactionally without overwriting existing subscriptions. Returns newly added count. */
+    suspend fun importSubscriptions(channels: List<ChannelItem>): Int = withContext(io) {
+        if (channels.isEmpty()) return@withContext 0
+        val db = dbHelper.writableDatabase
+        var added = 0
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            channels.forEachIndexed { idx, channel ->
+                val cv = ContentValues().apply {
+                    put("url", channel.url)
+                    put("id", channel.id)
+                    put("name", channel.name)
+                    put("avatar_url", channel.avatarUrl)
+                    put("subscriber_count", channel.subscriberCount)
+                    put("video_count", channel.videoCount)
+                    put("description", channel.description)
+                    put("subscribed_at", now - idx)
+                }
+                val rowId = db.insertWithOnConflict("subscriptions", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                if (rowId != -1L) added++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        _subscriptions.value = readSubscriptions(db)
+        added
+    }
+
     private fun isSubscribedSync(channelUrl: String): Boolean {
         val db = dbHelper.readableDatabase
         db.rawQuery("SELECT 1 FROM subscriptions WHERE url = ? LIMIT 1", arrayOf(channelUrl)).use {
@@ -91,7 +121,7 @@ class LocalRepository(private val context: Context) {
     suspend fun recordHistory(video: VideoItem, positionMs: Long, durationMs: Long) =
         withContext(io) {
             val db = dbHelper.writableDatabase
-            val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            val progress = DatabaseLogic.computeWatchProgress(positionMs, durationMs)
             val cv = ContentValues().apply {
                 put("video_id", video.id)
                 put("url", video.url)
@@ -138,8 +168,7 @@ class LocalRepository(private val context: Context) {
     fun isInWatchLater(videoId: String): Boolean = _watchLater.value.any { it.id == videoId }
 
     suspend fun createPlaylist(name: String): Long = withContext(io) {
-        val clean = name.trim()
-        if (clean.isEmpty()) return@withContext -1L
+        val clean = DatabaseLogic.normalizePlaylistName(name) ?: return@withContext -1L
         val db = dbHelper.writableDatabase
         val cv = ContentValues().apply {
             put("name", clean)
@@ -223,7 +252,7 @@ class LocalRepository(private val context: Context) {
                 put("thumbnail_url", video.thumbnailUrl)
                 put("duration_sec", video.durationSec)
                 put("position_ms", positionMs.coerceAtLeast(0L))
-                put("note", note.ifBlank { "Clip at ${dev.lowstream.app.model.Formatters.durationMs(positionMs)}" })
+                put("note", DatabaseLogic.defaultBookmarkNote(positionMs, note))
                 put("created_at", System.currentTimeMillis())
             }
             db.insert("bookmarks", null, cv)
@@ -309,6 +338,12 @@ class LocalRepository(private val context: Context) {
 
     suspend fun clearCache() = withContext(io) {
         context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    suspend fun clearHistory() = withContext(io) {
+        val db = dbHelper.writableDatabase
+        db.delete("history", null, null)
+        _history.value = emptyList()
     }
 
     private fun directorySize(dir: File?): Long {

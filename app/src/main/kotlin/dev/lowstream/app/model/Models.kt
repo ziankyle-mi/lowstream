@@ -1,11 +1,12 @@
 package dev.lowstream.app.model
 
+import androidx.compose.runtime.Immutable
 import java.util.Locale
 
 enum class ThemeMode(val label: String) {
     SYSTEM("System"),
-    LIGHT("Warm Archival Light"),
-    DARK("Matte Dark Void"),
+    LIGHT("Light"),
+    DARK("Dark"),
 }
 
 enum class SearchFilter(val label: String) {
@@ -15,9 +16,9 @@ enum class SearchFilter(val label: String) {
 }
 
 enum class MainTab(val label: String) {
-    FEED("Feed"),
-    SEARCH("Search"),
-    SAVED("Saved"),
+    FEED("home"),
+    SEARCH("search"),
+    SAVED("saved"),
 }
 
 enum class DownloadStatus {
@@ -27,6 +28,7 @@ enum class DownloadStatus {
     FAILED,
 }
 
+@Immutable
 data class VideoItem(
     val id: String,
     val url: String,
@@ -43,6 +45,7 @@ data class VideoItem(
     val lastPositionMs: Long = 0L,
 )
 
+@Immutable
 data class ChannelItem(
     val id: String,
     val url: String,
@@ -54,6 +57,7 @@ data class ChannelItem(
     val hasNew: Boolean = false,
 )
 
+@Immutable
 data class PlaylistSummary(
     val id: String,
     val url: String,
@@ -62,31 +66,52 @@ data class PlaylistSummary(
     val streamCount: Long = 0L,
 )
 
+@Immutable
 data class Chapter(
     val title: String,
     val startMs: Long,
 )
 
+@Immutable
 data class SponsorSegment(
     val startMs: Long,
     val endMs: Long,
     val category: String,
 )
 
+@Immutable
 data class StreamOption(
     val label: String,
     val height: Int,
     val url: String,
     val isVideoOnly: Boolean,
     val mimeType: String,
+    val codec: String = "",
 )
 
+@Immutable
 data class AudioOption(
     val bitrateKbps: Int,
     val url: String,
     val mimeType: String,
-)
+    val trackId: String? = null,
+    val label: String = "",
+    val languageCode: String? = null,
+    val isOriginal: Boolean = true,
+    val isDescriptive: Boolean = false,
+) {
+    /** Short label for the audio track picker. */
+    val displayLabel: String
+        get() = when {
+            isOriginal && languageCode != null -> "Original · ${languageCode.uppercase(Locale.US)}"
+            isOriginal -> "Original"
+            label.isNotBlank() -> label
+            languageCode != null -> languageCode.uppercase(Locale.US)
+            else -> "Dub"
+        }
+}
 
+@Immutable
 data class SubtitleOption(
     val languageCode: String,
     val label: String,
@@ -94,6 +119,7 @@ data class SubtitleOption(
     val mimeType: String,
 )
 
+@Immutable
 data class StreamDetails(
     val video: VideoItem,
     val description: String,
@@ -106,6 +132,7 @@ data class StreamDetails(
     val relatedVideos: List<VideoItem>,
 )
 
+@Immutable
 data class BookmarkItem(
     val id: Long = 0L,
     val video: VideoItem,
@@ -114,6 +141,7 @@ data class BookmarkItem(
     val createdAt: Long,
 )
 
+@Immutable
 data class DownloadItem(
     val video: VideoItem,
     val localPath: String,
@@ -125,17 +153,19 @@ data class DownloadItem(
     val createdAt: Long,
 )
 
+@Immutable
 data class LocalPlaylist(
     val id: Long,
     val name: String,
     val count: Int,
 )
 
+@Immutable
 data class AppPrefs(
     val defaultQuality: String = "1080p",
     val backgroundAudio: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val playbackSpeed: Float = 1.0f,
 )
 
@@ -195,6 +225,7 @@ object Formatters {
     }
 
     fun speedLabel(speed: Float): String = when (speed) {
+        0.5f -> "0.5×"
         1.0f -> "1.0×"
         1.25f -> "1.25×"
         1.5f -> "1.5×"
@@ -220,6 +251,6 @@ object Formatters {
     fun remainingTime(sec: Long): String {
         val h = sec / 3600
         val m = (sec % 3600) / 60
-        return if (h > 0) "${h}H ${m}M REMAINING" else "${m}M REMAINING"
+        return if (h > 0) "${h}h ${m}m left" else "${m}m left"
     }
 }

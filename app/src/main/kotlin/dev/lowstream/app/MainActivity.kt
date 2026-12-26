@@ -17,13 +17,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import dev.lowstream.app.model.DeepLink
+import dev.lowstream.app.model.DeepLinkParser
 import dev.lowstream.app.playback.PlayerService
 import dev.lowstream.app.ui.AppRoot
 import dev.lowstream.app.ui.theme.LowstreamTheme
 
 class MainActivity : ComponentActivity() {
 
-    private var externalUrl by mutableStateOf<String?>(null)
+    private var externalLink by mutableStateOf<DeepLink?>(null)
     private var openPlayer by mutableStateOf(false)
     private var inPip by mutableStateOf(false)
 
@@ -47,8 +49,8 @@ class MainActivity : ComponentActivity() {
                     inPip = inPip,
                     openPlayer = openPlayer,
                     onPlayerOpened = { openPlayer = false },
-                    externalVideoUrl = externalUrl,
-                    onExternalVideoConsumed = { externalUrl = null },
+                    externalLink = externalLink,
+                    onExternalLinkConsumed = { externalLink = null },
                 )
             }
         }
@@ -66,7 +68,7 @@ class MainActivity : ComponentActivity() {
         }
         val data = intent.dataString
         if (intent.action == Intent.ACTION_VIEW && !data.isNullOrBlank()) {
-            externalUrl = data
+            DeepLinkParser.parse(data)?.let { externalLink = it }
         }
     }
 

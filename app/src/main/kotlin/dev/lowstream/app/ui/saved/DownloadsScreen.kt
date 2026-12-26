@@ -1,14 +1,20 @@
 package dev.lowstream.app.ui.saved
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -25,6 +31,7 @@ import dev.lowstream.app.ui.components.StorageBar
 import dev.lowstream.app.ui.components.TopBar
 import dev.lowstream.app.ui.components.VideoRow
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
+import dev.lowstream.app.ui.theme.tactileClickable
 
 @Composable
 fun DownloadsScreen(
@@ -37,6 +44,7 @@ fun DownloadsScreen(
     onDelete: (DownloadItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
+    var confirmRemove by remember { mutableStateOf<DownloadItem?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
         TopBar(title = "Downloads", isSubScreen = true, onBack = onBack)
@@ -50,8 +58,8 @@ fun DownloadsScreen(
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                item { SectionLabel("Files (${downloads.size})", uppercase = false) }
-                items(downloads, key = { it.video.id }) { dl ->
+                item(key = "dl_header", contentType = "label") { SectionLabel("Files (${downloads.size})", uppercase = false) }
+                items(downloads, key = { it.video.id }, contentType = { "download" }) { dl ->
                     val statusMeta = when (dl.status) {
                         DownloadStatus.DOWNLOADING -> "Downloading ${(dl.progress * 100).toInt()}%"
                         DownloadStatus.QUEUED -> "Queued"
@@ -73,7 +81,10 @@ fun DownloadsScreen(
                             Box(
                                 modifier = Modifier
                                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clickable(role = Role.Button) { onDelete(dl) },
+                                    .tactileClickable(role = Role.Button) {
+                                        if (dl.status == DownloadStatus.COMPLETED) confirmRemove = dl
+                                        else onDelete(dl)
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 LowIcon(
@@ -88,5 +99,25 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    confirmRemove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.ink,
+            textContentColor = colors.muted,
+            title = { Text("Remove offline file?") },
+            text = { Text("“${target.video.title}” (${Formatters.bytes(target.sizeBytes)}) will be deleted from this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = null
+                    onDelete(target)
+                }) { Text("Remove", color = colors.ink) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = null }) { Text("Cancel", color = colors.muted) }
+            },
+        )
     }
 }

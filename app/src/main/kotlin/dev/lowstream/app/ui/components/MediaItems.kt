@@ -1,10 +1,16 @@
 package dev.lowstream.app.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -32,13 +38,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -67,9 +73,11 @@ import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.VideoItem
 import dev.lowstream.app.ui.theme.InterFontFamily
 import dev.lowstream.app.ui.theme.JetBrainsMonoFamily
+import dev.lowstream.app.ui.theme.LowEase
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
-
-val GrayscaleFilter: ColorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+import dev.lowstream.app.ui.theme.pressScaleFor
+import dev.lowstream.app.ui.theme.tactileClickable
+import kotlinx.coroutines.launch
 
 @Composable
 fun DurationBadge(
@@ -82,67 +90,117 @@ fun DurationBadge(
         text = Formatters.duration(durationSec),
         color = colors.badgeInk,
         fontFamily = JetBrainsMonoFamily,
-        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
         modifier = modifier
-            .clip(RoundedCornerShape(3.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(colors.badgeScrim)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }
 
 @Composable
 fun HeroItem(
     video: VideoItem,
+    eyebrow: String? = null,
     onClick: () -> Unit,
     onQueue: () -> Unit,
+    onMore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val source = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onQueue, onLongClickLabel = "Add to queue"),
+            .pressScaleFor(source, scale = 0.992f)
+            .combinedClickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onQueue,
+                onLongClickLabel = "Add to queue",
+            ),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(colors.soft),
-            ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                DurationBadge(
-                    durationSec = video.durationSec,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp),
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = video.title,
-                color = colors.ink,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-                letterSpacing = (-0.02).em,
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                text = buildMetaLine(video),
-                color = colors.muted,
-                fontFamily = InterFontFamily,
-                fontSize = 13.sp,
+        // Full-bleed edge-to-edge 16:9 frame matching the quiet cinema mockup
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(colors.soft),
+        ) {
+            AsyncImage(
+                model = video.thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
         }
-        HairlineRule()
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = if (onMore != null) 6.dp else 20.dp, top = 16.dp, bottom = 18.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = video.title,
+                    color = colors.ink,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    letterSpacing = (-0.03).em,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                val monoMeta = buildList {
+                    if (video.durationSec > 0L) add(Formatters.duration(video.durationSec))
+                    if (video.channelName.isNotBlank()) add(video.channelName)
+                }.joinToString(" · ")
+                if (monoMeta.isNotBlank()) {
+                    Text(
+                        text = monoMeta,
+                        color = colors.muted,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!eyebrow.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = eyebrow,
+                        color = colors.muted.copy(alpha = 0.78f),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (onMore != null) {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .tactileClickable(role = Role.Button, onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LowIcon(
+                        kind = IconKind.MORE_VERT,
+                        contentDescription = "More options for ${video.title}",
+                        size = 18.dp,
+                        tint = colors.muted.copy(alpha = 0.72f),
+                    )
+                }
+            }
+        }
+        HairlineRule(modifier = Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
     }
 }
 
@@ -151,34 +209,49 @@ fun VideoRow(
     video: VideoItem,
     onClick: () -> Unit,
     subtitleOverride: String? = null,
-    showDivider: Boolean = true,
+    showDivider: Boolean = false,
     enabled: Boolean = true,
     onQueue: (() -> Unit)? = null,
+    onMore: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val source = remember { MutableInteractionSource() }
+    val hasRightAction = trailing != null || onMore != null
     Column(
-        modifier = modifier.fillMaxWidth().combinedClickable(
-            enabled = enabled, role = Role.Button, onClick = onClick, onLongClick = onQueue,
-            onLongClickLabel = if (onQueue != null) "Add to queue" else null,
-        ),
+        modifier = modifier.fillMaxWidth()
+            .pressScaleFor(source, enabled, 0.988f)
+            .combinedClickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onQueue,
+                onLongClickLabel = if (onQueue != null) "Add to queue" else null,
+            ),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 370.dp || LocalDensity.current.fontScale > 1.3f
-            val thumbWidth = if (compact || trailing != null) (maxWidth * .29f).coerceAtMost(120.dp) else 150.dp
+            val thumbWidth = if (compact || trailing != null) (maxWidth * .29f).coerceAtMost(116.dp) else 132.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (compact) 16.dp else 22.dp, vertical = 16.dp),
+                    .padding(
+                        start = if (compact) 16.dp else 20.dp,
+                        end = if (hasRightAction) 6.dp else if (compact) 16.dp else 20.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
                         .width(thumbWidth)
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(colors.soft),
                 ) {
                     AsyncImage(
@@ -186,12 +259,6 @@ fun VideoRow(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                    )
-                    DurationBadge(
-                        durationSec = video.durationSec,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(6.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -201,23 +268,43 @@ fun VideoRow(
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 15.sp,
-                        lineHeight = 19.sp,
+                        lineHeight = 20.sp,
+                        letterSpacing = (-0.01).em,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(5.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = subtitleOverride ?: buildCompactMetaLine(video),
                         color = colors.muted,
                         fontFamily = InterFontFamily,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (trailing != null) {
                     trailing()
+                } else if (onMore != null) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .tactileClickable(role = Role.Button, onClick = onMore),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LowIcon(
+                            kind = IconKind.MORE_VERT,
+                            contentDescription = "More options for ${video.title}",
+                            size = 18.dp,
+                            tint = colors.muted.copy(alpha = 0.65f),
+                        )
+                    }
                 }
             }
         }
         if (showDivider) {
-            HairlineRule(modifier = Modifier.padding(horizontal = 22.dp))
+            HairlineRule(modifier = Modifier.padding(horizontal = 20.dp), alpha = 0.45f)
         }
     }
 }
@@ -227,7 +314,6 @@ fun ChannelAvatar(
     name: String,
     avatarUrl: String,
     size: Dp = 44.dp,
-    grayscale: Boolean = true,
     showNewDot: Boolean = false,
 ) {
     val colors = LowstreamThemeTokens.colors
@@ -244,7 +330,6 @@ fun ChannelAvatar(
                     model = avatarUrl,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
-                    colorFilter = if (grayscale) GrayscaleFilter else null,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -253,7 +338,7 @@ fun ChannelAvatar(
                     color = colors.surface,
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -278,24 +363,26 @@ fun HistoryStrip(
     onClick: (VideoItem) -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val scrollState = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .consumeHorizontalScrollEdge(scrollState)
+            .horizontalScroll(scrollState)
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items.forEach { video ->
             Column(
                 modifier = Modifier
-                    .width(150.dp)
-                    .clickable(role = Role.Button) { onClick(video) },
+                    .width(176.dp)
+                    .tactileClickable(scale = 0.98f, role = Role.Button) { onClick(video) },
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 10f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(colors.soft),
                 ) {
                     AsyncImage(
@@ -304,27 +391,31 @@ fun HistoryStrip(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    DurationBadge(
-                        durationSec = video.durationSec,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(6.dp),
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(colors.rule),
-                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(video.watchedProgress.coerceIn(0f, 1f))
-                            .height(2.dp)
-                            .background(colors.ink),
-                    )
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(video.watchedProgress.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(colors.accent),
+                        )
+                    }
                 }
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = video.title,
+                    color = colors.ink,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -362,11 +453,11 @@ fun StorageBar(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "${Formatters.bytes(offlineBytes).uppercase()} OFFLINE · ${Formatters.bytes(freeBytes).uppercase()} FREE",
+            text = "${Formatters.bytes(offlineBytes)} offline · ${Formatters.bytes(freeBytes)} free",
             color = colors.muted,
             fontFamily = JetBrainsMonoFamily,
             fontSize = 12.sp,
-            letterSpacing = 0.04.em,
+            letterSpacing = 0.em,
         )
     }
 }
@@ -382,82 +473,110 @@ fun MiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val colors = LowstreamThemeTokens.colors
-    var dragX by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val dragX = remember { Animatable(0f) }
+    val dismissPx = with(LocalDensity.current) { 72.dp.toPx() }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.surface)
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (kotlin.math.abs(dragX) > 72.dp.toPx()) onClose()
-                        dragX = 0f
-                    },
-                    onDragCancel = { dragX = 0f },
-                    onHorizontalDrag = { _, delta -> dragX += delta },
-                )
-            },
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.dp)
-                .background(colors.rule),
+                .graphicsLayer {
+                    translationX = dragX.value
+                    alpha = 1f - (kotlin.math.abs(dragX.value) / (dismissPx * 2.5f)).coerceIn(0f, 0.55f)
+                }
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.soft)
+                .border(0.75.dp, colors.rule, RoundedCornerShape(14.dp))
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (kotlin.math.abs(dragX.value) > dismissPx) onClose()
+                            scope.launch { dragX.animateTo(0f, tween(180, easing = LowEase)) }
+                        },
+                        onDragCancel = { scope.launch { dragX.animateTo(0f, tween(180, easing = LowEase)) } },
+                        onHorizontalDrag = { _, delta ->
+                            scope.launch { dragX.snapTo((dragX.value + delta).coerceIn(-dismissPx * 2f, dismissPx * 2f)) }
+                        },
+                    )
+                },
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(colors.ink),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onOpen)
-                .padding(start = 22.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AsyncImage(
-                model = video.thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.soft),
-            )
-            Text(
-                text = video.title,
-                color = colors.ink,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(role = Role.Button, onClick = onTogglePlay),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onOpen)
+                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                LowIcon(
-                    kind = if (isPlaying) IconKind.PAUSE else IconKind.PLAY,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    size = 20.dp,
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface),
                 )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = video.title,
+                        color = colors.ink,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (video.channelName.isNotBlank()) {
+                        Text(
+                            text = video.channelName,
+                            color = colors.muted,
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .tactileClickable(role = Role.Button, onClick = onTogglePlay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LowIcon(
+                        kind = if (isPlaying) IconKind.PAUSE else IconKind.PLAY,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        size = 19.dp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .tactileClickable(role = Role.Button, onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LowIcon(IconKind.CLOSE, contentDescription = "Close mini player", size = 18.dp, tint = colors.muted)
+                }
             }
             Box(
                 modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(role = Role.Button, onClick = onClose),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(colors.rule.copy(alpha = 0.5f)),
             ) {
-                LowIcon(IconKind.CLOSE, contentDescription = "Close mini player", size = 20.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(colors.ink),
+                )
             }
         }
     }
@@ -470,10 +589,14 @@ fun LowstreamSeekBar(
     chapters: List<Chapter> = emptyList(),
     onSeek: (Long) -> Unit,
     showInlineTime: Boolean = true,
+    inkColor: androidx.compose.ui.graphics.Color? = null,
+    ruleColor: androidx.compose.ui.graphics.Color? = null,
     modifier: Modifier = Modifier,
     onDrag: (Boolean) -> Unit = {},
 ) {
     val colors = LowstreamThemeTokens.colors
+    val ink = inkColor ?: colors.ink
+    val rule = ruleColor ?: colors.muted
     val haptics = LocalHapticFeedback.current
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -482,6 +605,7 @@ fun LowstreamSeekBar(
     val safeDur = durationMs.coerceAtLeast(1L)
     val fraction = if (isDragging) dragFraction else (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
     val displayPosMs = if (isDragging) (dragFraction * safeDur).toLong() else positionMs
+    val thumbScale by animateFloatAsState(if (isDragging) 1.35f else 1f, tween(140, easing = LowEase), label = "seekThumb")
 
     val trackMod = Modifier
         .height(48.dp)
@@ -542,6 +666,14 @@ fun LowstreamSeekBar(
             )
         }
 
+    val chapterFractions = remember(chapters, safeDur) {
+        if (durationMs <= 0L) emptyList()
+        else chapters.mapNotNull { ch ->
+            val f = ch.startMs.toFloat() / safeDur.toFloat()
+            if (f in 0.02f..0.98f) f else null
+        }
+    }
+
     if (showInlineTime && LocalDensity.current.fontScale <= 1.4f) {
         Row(
             modifier = modifier
@@ -550,20 +682,34 @@ fun LowstreamSeekBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SeekCanvas(fraction = fraction, ruleColor = colors.muted, inkColor = colors.ink, modifier = Modifier.weight(1f).then(trackMod))
+            SeekCanvas(
+                fraction = fraction,
+                chapterFractions = chapterFractions,
+                ruleColor = rule,
+                inkColor = ink,
+                thumbScale = thumbScale,
+                modifier = Modifier.weight(1f).then(trackMod),
+            )
             Text(
                 text = "${Formatters.durationMs(displayPosMs)} / ${Formatters.durationMs(durationMs)}",
-                color = colors.ink,
+                color = ink,
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 13.sp,
             )
         }
     } else {
         Column(modifier = modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
-            SeekCanvas(fraction = fraction, ruleColor = colors.muted, inkColor = colors.ink, modifier = Modifier.fillMaxWidth().then(trackMod))
+            SeekCanvas(
+                fraction = fraction,
+                chapterFractions = chapterFractions,
+                ruleColor = rule,
+                inkColor = ink,
+                thumbScale = thumbScale,
+                modifier = Modifier.fillMaxWidth().then(trackMod),
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(Formatters.durationMs(displayPosMs), color = colors.muted, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
-                Text(Formatters.durationMs(durationMs), color = colors.muted, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
+                Text(Formatters.durationMs(displayPosMs), color = rule, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
+                Text(Formatters.durationMs(durationMs), color = rule, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
             }
         }
     }
@@ -572,35 +718,36 @@ fun LowstreamSeekBar(
 @Composable
 private fun SeekCanvas(
     fraction: Float,
+    chapterFractions: List<Float>,
     ruleColor: androidx.compose.ui.graphics.Color,
     inkColor: androidx.compose.ui.graphics.Color,
+    thumbScale: Float,
     modifier: Modifier,
 ) {
+    val surfaceColor = LowstreamThemeTokens.colors.surface
     Canvas(modifier = modifier) {
         val cy = size.height / 2f
         val trackH = 2.dp.toPx()
-        val thumbR = 5.dp.toPx()
+        val thumbR = 5.dp.toPx() * thumbScale
         val x = (size.width * fraction).coerceIn(0f, size.width)
         drawLine(ruleColor, Offset(0f, cy), Offset(size.width, cy), strokeWidth = trackH)
         drawLine(inkColor, Offset(0f, cy), Offset(x, cy), strokeWidth = trackH)
+        // Chapter notches on track so tactile chapter haptics have a visible signifier
+        val notchH = 4.dp.toPx()
+        val notchW = 1.5.dp.toPx()
+        chapterFractions.forEach { cf ->
+            val cx = size.width * cf
+            drawLine(surfaceColor, Offset(cx, cy - notchH), Offset(cx, cy + notchH), strokeWidth = notchW)
+        }
         drawCircle(inkColor, radius = thumbR, center = Offset(x, cy))
     }
-}
-
-private fun buildMetaLine(v: VideoItem): String {
-    val parts = buildList {
-        if (v.channelName.isNotBlank()) add(v.channelName)
-        if (v.viewCount >= 0L) add(Formatters.views(v.viewCount))
-        if (v.uploadedText.isNotBlank()) add(v.uploadedText)
-    }
-    return parts.joinToString(" · ")
 }
 
 private fun buildCompactMetaLine(v: VideoItem): String {
     val parts = buildList {
         if (v.channelName.isNotBlank()) add(v.channelName)
-        if (v.uploadedText.isNotBlank()) add(v.uploadedText)
-        else if (v.durationSec > 0L) add(Formatters.duration(v.durationSec))
+        if (v.durationSec > 0L) add(Formatters.duration(v.durationSec))
+        else if (v.uploadedText.isNotBlank()) add(v.uploadedText)
     }
     return parts.joinToString(" · ")
 }

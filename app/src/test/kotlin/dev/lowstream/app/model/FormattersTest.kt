@@ -51,6 +51,6 @@ class FormattersTest {
             VideoItem("1", "", "", "", "", durationSec = 3600),
             VideoItem("2", "", "", "", "", durationSec = 1680),
         )
-        assertEquals("1H 28M REMAINING", Formatters.remainingTotal(list))
+        assertEquals("1h 28m left", Formatters.remainingTotal(list))
     }
 }

@@ -18,15 +18,15 @@ class ControlsTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun filterSelectionIsAnnouncedAndTouchable() {
-        val selected = mutableStateOf("All")
+        val selected = mutableStateOf("Top")
         compose.setContent {
             LowstreamTheme(ThemeMode.DARK) {
-                ChipRow(listOf("All", "Design"), selected.value, { selected.value = it })
+                ChipRow(listOf("Top", "Coding"), selected.value, { selected.value = it })
             }
         }
-        compose.onNodeWithText("All").assertIsSelected().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-        compose.onNodeWithText("Design").performClick().assertIsSelected()
-        compose.onNodeWithText("All").assertIsNotSelected()
+        compose.onNodeWithText("Top").assertIsSelected().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        compose.onNodeWithText("Coding").performClick().assertIsSelected()
+        compose.onNodeWithText("Top").assertIsNotSelected()
     }
 
     @Test fun seekActionChangesPosition() {

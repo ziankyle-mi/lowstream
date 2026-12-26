@@ -15,11 +15,13 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -27,11 +29,14 @@ import dev.lowstream.app.MainActivity
 import dev.lowstream.app.R
 import dev.lowstream.app.data.extractor.OkHttpDownloader
 
+@OptIn(UnstableApi::class)
 class PlayerService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     lateinit var player: ExoPlayer
         private set
+    private lateinit var trackSelector: DefaultTrackSelector
+    private lateinit var sourceFactory: DefaultDataSource.Factory
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -43,12 +48,22 @@ class PlayerService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        trackSelector = DefaultTrackSelector(this)
+        // Empty preferred language stops ExoPlayer from picking a dubbed audio track
+        // based on the device locale; applyStream pins the video's original language when known.
+        trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredAudioLanguage(""))
         player = ExoPlayer.Builder(this)
+            .setTrackSelector(trackSelector)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+        sourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -68,6 +83,7 @@ class PlayerService : MediaSessionService() {
                 if (controller.uid != applicationInfo.uid) return super.onConnect(session, controller)
                 val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                     .add(SessionCommand(CMD_SET_MERGED_SOURCE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_AUDIO_LANGUAGE, Bundle.EMPTY))
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(commands)
@@ -83,6 +99,9 @@ class PlayerService : MediaSessionService() {
                 if (controller.uid == applicationInfo.uid && customCommand.customAction == CMD_SET_MERGED_SOURCE) {
                     val videoUrl = args.getString(KEY_VIDEO_URL).orEmpty()
                     val audioUrl = args.getString(KEY_AUDIO_URL).orEmpty()
+                    if (!isAllowedStreamUrl(videoUrl) || !isAllowedStreamUrl(audioUrl)) {
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
                     val startMs = args.getLong(KEY_START_MS, 0L)
                     val title = args.getString(KEY_TITLE).orEmpty()
                     val artist = args.getString(KEY_ARTIST).orEmpty()
@@ -92,20 +111,15 @@ class PlayerService : MediaSessionService() {
                         .setTitle(title)
                         .setArtist(artist)
                         .apply {
-                            if (artworkUri.isNotBlank()) {
+                            if (isAllowedStreamUrl(artworkUri)) {
                                 setArtworkUri(android.net.Uri.parse(artworkUri))
                             }
                         }
                         .build()
 
-                    val httpFactory = DefaultHttpDataSource.Factory()
-                        .setUserAgent(OkHttpDownloader.USER_AGENT)
-                        .setAllowCrossProtocolRedirects(true)
-                    val sourceFactory = DefaultDataSource.Factory(this@PlayerService, httpFactory)
-
                     val item = MediaItem.Builder().setUri(videoUrl).setMediaMetadata(metadata)
                         .setMediaId(args.getString("mediaId").orEmpty())
-                    args.getString("caption")?.let { url ->
+                    args.getString("caption")?.takeIf(::isAllowedStreamUrl)?.let { url ->
                         item.setSubtitleConfigurations(listOf(mediaCaption(url, args.getString("language").orEmpty(), args.getString("captionType").orEmpty())))
                     }
                     val videoSource = DefaultMediaSourceFactory(sourceFactory).createMediaSource(item.build())
@@ -115,6 +129,13 @@ class PlayerService : MediaSessionService() {
                     player.setMediaSource(MergingMediaSource(videoSource, audioSource), startMs)
                     player.prepare()
                     player.playWhenReady = args.getBoolean("resume", true)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                if (controller.uid == applicationInfo.uid && customCommand.customAction == CMD_SET_AUDIO_LANGUAGE) {
+                    val language = args.getString(KEY_AUDIO_LANGUAGE).orEmpty()
+                    trackSelector.setParameters(
+                        trackSelector.buildUponParameters().setPreferredAudioLanguage(language),
+                    )
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)
@@ -145,6 +166,9 @@ class PlayerService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun isAllowedStreamUrl(url: String): Boolean =
+        url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+
     private fun ensureNotificationChannel() {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
@@ -162,6 +186,8 @@ class PlayerService : MediaSessionService() {
         const val CHANNEL_ID = "lowstream_playback"
         const val EXTRA_OPEN_PLAYER = "open_player"
         const val CMD_SET_MERGED_SOURCE = "dev.lowstream.app.SET_MERGED_SOURCE"
+        const val CMD_SET_AUDIO_LANGUAGE = "dev.lowstream.app.SET_AUDIO_LANGUAGE"
+        const val KEY_AUDIO_LANGUAGE = "audio_language"
         const val KEY_VIDEO_URL = "video_url"
         const val KEY_AUDIO_URL = "audio_url"
         const val KEY_START_MS = "start_ms"

@@ -1,8 +1,9 @@
 package dev.lowstream.app.ui.theme
 
+import android.provider.Settings
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -13,6 +14,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,10 +23,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import dev.lowstream.app.model.ThemeMode
 import kotlinx.coroutines.launch
 
 val LocalLowstreamColors = staticCompositionLocalOf { LightLowstreamColors }
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+/** Fast exponential ease-out: damped, decisive, zero overshoot. */
+val LowEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 object LowstreamThemeTokens {
     val colors: LowstreamColors
@@ -33,7 +41,7 @@ object LowstreamThemeTokens {
         get() = LocalLowstreamColors.current
 }
 
-/** Flat ink-8% press state with zero Material ripple. */
+/** Immediate flat ink-8% press state with a crisp inset focus rule and zero Material ripple. */
 private class FlatPressIndication(private val color: Color, private val focusColor: Color) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         object : Modifier.Node(), DrawModifierNode {
@@ -44,8 +52,11 @@ private class FlatPressIndication(private val color: Color, private val focusCol
                 coroutineScope.launch {
                     interactionSource.interactions.collect { interaction ->
                         if (interaction is FocusInteraction.Focus || interaction is FocusInteraction.Unfocus) {
-                            focused = interaction is FocusInteraction.Focus
-                            invalidateDraw()
+                            val next = interaction is FocusInteraction.Focus
+                            if (next != focused) {
+                                focused = next
+                                invalidateDraw()
+                            }
                         }
                         val next = when (interaction) {
                             is PressInteraction.Press -> true
@@ -63,7 +74,18 @@ private class FlatPressIndication(private val color: Color, private val focusCol
             override fun ContentDrawScope.draw() {
                 drawContent()
                 if (isPressed) drawRect(color = color)
-                if (focused) drawRect(focusColor, style = Stroke(4f * density))
+                if (focused) {
+                    val inset = 2.dp.toPx()
+                    drawRect(
+                        focusColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                        size = androidx.compose.ui.geometry.Size(
+                            (size.width - inset * 2).coerceAtLeast(0f),
+                            (size.height - inset * 2).coerceAtLeast(0f),
+                        ),
+                        style = Stroke(2.dp.toPx()),
+                    )
+                }
             }
         }
 
@@ -110,14 +132,19 @@ fun LowstreamTheme(
         )
     }
 
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+
     MaterialTheme(colorScheme = m3Colors, typography = LowstreamTypography) {
         CompositionLocalProvider(
             LocalLowstreamColors provides palette,
+            LocalReducedMotion provides reducedMotion,
             LocalIndication provides FlatPressIndication(palette.pressed, palette.ink),
             content = content,
         )
     }
 }
-
-@Composable
-fun Modifier.surfaceBackground(): Modifier = background(LowstreamThemeTokens.colors.surface)

@@ -4,7 +4,12 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class LowstreamDatabase(context: Context) : SQLiteOpenHelper(context, "lowstream.db", null, 1) {
+class LowstreamDatabase(context: Context) : SQLiteOpenHelper(
+    context,
+    DatabaseLogic.DB_NAME,
+    null,
+    DatabaseLogic.DB_VERSION,
+) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(

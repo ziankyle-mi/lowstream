@@ -1,7 +1,6 @@
 package dev.lowstream.app.ui.saved
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,8 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,13 +25,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lowstream.app.model.BookmarkItem
@@ -48,6 +52,7 @@ import dev.lowstream.app.ui.components.VideoRow
 import dev.lowstream.app.ui.theme.InterFontFamily
 import dev.lowstream.app.ui.theme.JetBrainsMonoFamily
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
+import dev.lowstream.app.ui.theme.tactileClickable
 
 @Composable
 fun WatchLaterScreen(
@@ -63,7 +68,7 @@ fun WatchLaterScreen(
             EmptyState("Watch Later is empty", "Choose Save, then Watch Later.")
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(videos, key = { it.id }) { v ->
+                items(videos, key = { it.id }, contentType = { "video" }) { v ->
                     VideoRow(
                         video = v,
                         onClick = { onPlay(v) },
@@ -93,66 +98,79 @@ fun PlaylistsScreen(
     choosing: Boolean = false,
 ) {
     val colors = LowstreamThemeTokens.colors
+    val keyboard = LocalSoftwareKeyboardController.current
     var draft by rememberSaveable { mutableStateOf("") }
+    val trimmed = draft.trim()
+    val duplicate = trimmed.isNotEmpty() && playlists.any { it.name == trimmed }
+    val canCreate = trimmed.isNotEmpty() && !duplicate
+    fun submitPlaylist() {
+        if (canCreate) {
+            keyboard?.hide()
+            onCreatePlaylist(trimmed)
+            draft = ""
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
         if (!choosing) TopBar(title = "Playlists", isSubScreen = true, onBack = onBack)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .sizeIn(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .border(1.dp, colors.rule, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 12.dp),
+                    .sizeIn(minHeight = 48.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (draft.isEmpty()) {
-                    Text("New playlist name", color = colors.muted, fontFamily = InterFontFamily, fontSize = 14.sp)
+                    Text("New playlist name", color = colors.muted, fontFamily = InterFontFamily, fontSize = 15.sp)
                 }
                 BasicTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = colors.ink, fontFamily = InterFontFamily, fontSize = 14.sp),
+                    textStyle = TextStyle(color = colors.ink, fontFamily = InterFontFamily, fontSize = 15.sp),
                     cursorBrush = SolidColor(colors.ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitPlaylist() }),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "New playlist name" },
                 )
             }
-            Text(
-                text = "Create",
-                color = colors.surface,
-                fontFamily = InterFontFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(colors.ink)
+                    .alpha(if (canCreate) 1f else 0.35f)
                     .sizeIn(minHeight = 48.dp, minWidth = 48.dp)
-                    .clickable(enabled = draft.isNotBlank() && playlists.none { it.name == draft.trim() }, role = Role.Button) {
-                        if (draft.isNotBlank()) {
-                            onCreatePlaylist(draft.trim())
-                            draft = ""
+                    .tactileClickable(enabled = canCreate, role = Role.Button, onClick = ::submitPlaylist),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Create",
+                    color = colors.ink,
+                    fontFamily = InterFontFamily,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.drawBehind {
+                        if (canCreate) {
+                            val y = size.height + 4.dp.toPx()
+                            drawLine(colors.ink, Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx())
                         }
-                    }
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-            )
+                    },
+                )
+            }
         }
         HairlineRule()
-        if (playlists.any { it.name == draft.trim() }) {
-            Text("That name is already in use.", modifier = Modifier.padding(16.dp), color = colors.ink)
+        if (duplicate) {
+            Text("That name is already in use.", modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp), color = colors.ink, fontSize = 13.sp)
         }
         if (playlists.isEmpty()) {
             EmptyState("No playlists yet", "Enter a name to create one.")
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(playlists, key = { it.id }) { pl ->
+                items(playlists, key = { it.id }, contentType = { "playlist" }) { pl ->
                     NavRow(
                         title = pl.name,
                         subtitle = "${pl.count} ${if (pl.count == 1) "video" else "videos"}",
@@ -178,7 +196,7 @@ fun BookmarksScreen(
             EmptyState("No audio bookmarks", "Save a timestamped clip from the Audio Player.")
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(bookmarks, key = { it.id }) { bm ->
+                items(bookmarks, key = { it.id }, contentType = { "bookmark" }) { bm ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -196,7 +214,7 @@ fun BookmarksScreen(
                                 color = colors.ink,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -204,7 +222,7 @@ fun BookmarksScreen(
                                     color = colors.ink,
                                     fontFamily = InterFontFamily,
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(bm.note, color = colors.muted, fontFamily = InterFontFamily, fontSize = 13.sp)

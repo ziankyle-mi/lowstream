@@ -36,7 +36,7 @@ fun SaveSheet(
 @Composable
 fun PlaylistDetail(
     repo: LocalRepository, extractor: YouTubeExtractor, local: LocalPlaylist?, remote: PlaylistSummary?,
-    back: () -> Unit, play: (VideoItem) -> Unit, queue: (VideoItem) -> Unit,
+    back: () -> Unit, play: (VideoItem) -> Unit, queue: (VideoItem) -> Unit, onMore: (VideoItem) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val state = remember(local, remote) { BrowseState(scope) }
@@ -58,28 +58,38 @@ fun PlaylistDetail(
             state.results.videos.isEmpty() && state.results.next == null -> EmptyState("Empty playlist",
                 if (local != null) "Choose Save in the player to add videos." else "No public videos.")
             else -> LazyColumn {
-                items(state.results.videos, key = { it.id }) { video ->
-                    VideoRow(video, onClick = { play(video) }, onQueue = { queue(video) }, trailing = {
-                        if (local != null) TopBarIconButton(IconKind.CLOSE, "Remove ${video.title}") {
-                            scope.launch {
-                                repo.removeFromPlaylist(local.id, video.id)
-                                refresh()
+                items(state.results.videos, key = { it.id }, contentType = { "video" }) { video ->
+                    VideoRow(
+                        video = video,
+                        onClick = { play(video) },
+                        onQueue = { queue(video) },
+                        onMore = if (local == null) ({ onMore(video) }) else null,
+                        trailing = if (local != null) ({
+                            TopBarIconButton(IconKind.CLOSE, "Remove ${video.title}") {
+                                scope.launch {
+                                    repo.removeFromPlaylist(local.id, video.id)
+                                    refresh()
+                                }
                             }
-                        }
-                    })
+                        }) else null,
+                    )
                 }
-                item { MoreResults(state) }
+                item(key = "pl_more", contentType = "more") { MoreResults(state) }
             }
         }
     }
     if (confirm && local != null) {
+        val colors = LowstreamThemeTokens.colors
         AlertDialog(
-            onDismissRequest = { confirm = false }, title = { Text("Delete “${local.name}”?") },
+            onDismissRequest = { confirm = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.ink,
+            title = { Text("Delete “${local.name}”?") },
             confirmButton = { TextButton(onClick = {
                 confirm = false
                 scope.launch { repo.deletePlaylist(local.id); back() }
-            }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            }) { Text("Delete", color = colors.ink) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", color = colors.muted) } },
         )
     }
 }

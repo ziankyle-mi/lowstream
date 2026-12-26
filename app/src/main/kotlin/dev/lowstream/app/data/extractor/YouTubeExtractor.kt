@@ -9,9 +9,16 @@ import dev.lowstream.app.model.SearchFilter
 import dev.lowstream.app.model.StreamDetails
 import dev.lowstream.app.model.StreamOption
 import dev.lowstream.app.model.SubtitleOption
+import dev.lowstream.app.model.TasteProfile
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.model.audioTracks
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.NewPipe
@@ -27,6 +34,8 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
@@ -97,8 +106,47 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                 next = if (Page.isValid(next)) suspend { channelVideos(tab, next) } else null)
         }
 
+    suspend fun recommendedFeed(profile: TasteProfile): List<VideoItem> = withContext(Dispatchers.IO) {
+        val queries = profile.recommendationQueries(maxQueries = 3)
+        if (queries.isEmpty()) return@withContext feedForCategory("Top")
+
+        val buckets = coroutineScope {
+            val queryJobs = queries.map { rq ->
+                async {
+                    try {
+                        rq.weight to searchVideosOnly(rq.query)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        rq.weight to emptyList()
+                    }
+                }
+            }
+            val topChannel = profile.channels.firstOrNull { it.url.isNotBlank() }
+            val channelJob = topChannel?.let { ch ->
+                async {
+                    try {
+                        0.28 to getChannelLatestVideos(ch.url, limit = 8)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        0.28 to emptyList()
+                    }
+                }
+            }
+            queryJobs.awaitAll() + listOfNotNull(channelJob?.await())
+        }
+
+        val ranked = profile.rankRecommendations(buckets, limit = 24)
+        if (ranked.size >= 6) ranked
+        else {
+            val fallback = feedForCategory("Top").filterNot { it.id in profile.watchedIds }
+            (ranked + fallback).distinctBy { it.id }
+        }
+    }
+
     suspend fun feedForCategory(category: String): List<VideoItem> = withContext(Dispatchers.IO) {
-        if (category.equals("All", ignoreCase = true)) {
+        if (category.equals("Top", ignoreCase = true)) {
             return@withContext runCatching {
                 val kiosk = service.kioskList.defaultKioskExtractor
                 kiosk.fetchPage()
@@ -106,16 +154,20 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     .filterIsInstance<StreamInfoItem>()
                     .map { it.toVideoItem() }
                     .filter { it.durationSec >= 120L }
-                if (items.size >= 5) items else searchVideosOnly("architecture design documentary essay")
+                if (items.size >= 5) items else searchVideosOnly("popular videos this week")
             }.getOrElse {
-                searchVideosOnly("architecture design documentary essay")
+                searchVideosOnly("popular videos this week")
             }
         }
         val q = when (category) {
-            "Architecture" -> "contemporary architecture documentary"
-            "Design" -> "industrial design studio tour"
-            "Essays" -> "video essay architecture art design"
-            "Audio" -> "longform interview lecture podcast"
+            "Podcasts" -> "podcast full episode"
+            "Essays" -> "video essay"
+            "Coding" -> "programming coding tutorial"
+            "Music" -> "official music video"
+            "Gaming" -> "gaming"
+            "Tech" -> "tech review"
+            "Science" -> "science explained"
+            "Film" -> "film analysis movie review"
             else -> category
         }
         searchVideosOnly(q)
@@ -151,6 +203,7 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     url = s.content,
                     isVideoOnly = false,
                     mimeType = s.format?.mimeType.orEmpty(),
+                    codec = s.codec.orEmpty(),
                 )
             }
         val videoOnly = info.videoOnlyStreams.orEmpty()
@@ -162,23 +215,23 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     url = s.content,
                     isVideoOnly = true,
                     mimeType = s.format?.mimeType.orEmpty(),
+                    codec = s.codec.orEmpty(),
                 )
             }
         val allVideo = (muxed + videoOnly)
             .sortedWith(compareByDescending<StreamOption> { !it.isVideoOnly }.thenByDescending { it.height })
 
-        val audio = info.audioStreams.orEmpty()
+        val mappedAudio = info.audioStreams.orEmpty()
             .filter { !it.content.isNullOrBlank() }
-            .sortedByDescending { it.averageBitrate }
-            .map { a ->
-                AudioOption(
-                    bitrateKbps = a.averageBitrate.coerceAtLeast(0),
-                    url = a.content,
-                    mimeType = a.format?.mimeType.orEmpty(),
-                )
-            }
+            .map { it.toAudioOption() }
+        // When xtags are absent, YouTube still lists the original audio first in adaptiveFormats.
+        val audio = if (mappedAudio.none { it.isOriginal } && mappedAudio.size > 1) {
+            val first = mappedAudio.first()
+            mappedAudio.map { if (it.trackId == first.trackId) it.copy(isOriginal = true) else it }
+        } else mappedAudio
+        val sortedAudio = audio.audioTracks()
 
-        val subtitles = info.subtitles.orEmpty()
+        val subs = info.subtitles.orEmpty()
             .filter { !it.content.isNullOrBlank() && it.format?.mimeType in setOf("application/ttml+xml", "text/vtt") }
             .distinctBy { it.languageTag }
             .map { sub ->
@@ -189,6 +242,8 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     mimeType = sub.format?.mimeType.orEmpty(),
                 )
             }
+            .sortedWith(compareBy<SubtitleOption> { it.languageCode != sortedAudio.firstOrNull()?.languageCode }
+                .thenBy { it.languageCode != "en" }.thenBy { it.label })
 
         val chapters = info.streamSegments.orEmpty().map { seg ->
             Chapter(title = seg.title.orEmpty(), startMs = seg.startTimeSeconds * 1000L)
@@ -208,9 +263,9 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             description = cleanDesc,
             subscriberCount = info.uploaderSubscriberCount,
             videoOptions = allVideo,
-            audioOptions = audio,
+            audioOptions = sortedAudio,
             hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
-            subtitles = subtitles,
+            subtitles = subs,
             chapters = chapters,
             relatedVideos = related,
         )
@@ -265,6 +320,37 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             val tabInfo = ChannelTabInfo.getInfo(service, videoTab)
             tabInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(limit).map { it.toVideoItem() }
         }
+
+    private fun AudioStream.toAudioOption(): AudioOption {
+        val trackId = audioTrackId?.takeIf { it.isNotBlank() }
+        val locale = audioLocale ?: trackId?.substringBefore('.')?.let { tag ->
+            runCatching { Locale.forLanguageTag(tag) }.getOrNull()?.takeIf { it.language.isNotBlank() }
+        }
+        val type = audioTrackType
+        val name = audioTrackName.orEmpty()
+        // YouTube sends original + dubbed audio in adaptiveFormats; picking purely by bitrate
+        // can silently select a higher-bitrate Spanish dub for an English video.
+        val isDubbed = type == AudioTrackType.DUBBED ||
+            name.contains("dub", ignoreCase = true) ||
+            name.contains("auto-dubbed", ignoreCase = true)
+        val isDescriptive = type == AudioTrackType.DESCRIPTIVE || labelContainsDescriptive(name)
+        val original = type == AudioTrackType.ORIGINAL ||
+            name.contains("original", ignoreCase = true) ||
+            (type == null && !isDubbed && !isDescriptive && (trackId == null || locale == null))
+        return AudioOption(
+            bitrateKbps = averageBitrate.coerceAtLeast(0),
+            url = content.orEmpty(),
+            mimeType = format?.mimeType.orEmpty(),
+            trackId = trackId,
+            label = name,
+            languageCode = locale?.language?.lowercase(Locale.US),
+            isOriginal = original,
+            isDescriptive = isDescriptive,
+        )
+    }
+
+    private fun labelContainsDescriptive(name: String?): Boolean =
+        name?.contains("descriptive", ignoreCase = true) == true
 
     private fun StreamInfoItem.toVideoItem(): VideoItem = VideoItem(
         id = Formatters.videoIdFromUrl(url),
