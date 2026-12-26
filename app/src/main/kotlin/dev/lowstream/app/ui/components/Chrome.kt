@@ -301,13 +301,15 @@ fun TopMasthead(
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .sizeIn(minHeight = 48.dp)
                 .tactileClickable(role = Role.Button, scale = 0.99f, onClick = onHomeClick),
-            contentAlignment = Alignment.CenterStart,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
+            LowstreamLogo(size = 20.dp)
             Text(
                 text = "lowstream",
                 color = colors.ink,

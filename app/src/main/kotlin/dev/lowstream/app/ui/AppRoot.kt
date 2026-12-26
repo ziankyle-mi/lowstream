@@ -48,6 +48,7 @@ import dev.lowstream.app.model.VideoItem
 import dev.lowstream.app.playback.PlaybackProgress
 import dev.lowstream.app.playback.PlaybackUiState
 import dev.lowstream.app.ui.components.EditorialBottomBar
+import dev.lowstream.app.ui.components.LaunchSplash
 import dev.lowstream.app.ui.components.MiniPlayer
 import dev.lowstream.app.ui.components.SideNav
 import dev.lowstream.app.ui.components.TopMasthead
@@ -116,6 +117,7 @@ fun AppRoot(
     var saving by remember { mutableStateOf<VideoItem?>(null) }
     var actionVideo by remember { mutableStateOf<VideoItem?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(externalLink == null) }
 
     var feedCategory by rememberSaveable { mutableStateOf(FeedCategories.first()) }
     val feed = remember { BrowseState(scope) }
@@ -548,6 +550,13 @@ fun AppRoot(
                 contentColor = colors.surface,
                 actionColor = colors.surface,
                 shape = RoundedCornerShape(10.dp),
+            )
+        }
+
+        if (showSplash && !inPip) {
+            LaunchSplash(
+                isFeedReady = feed.results.videos.isNotEmpty() || feed.failed,
+                onFinished = { showSplash = false },
             )
         }
     }

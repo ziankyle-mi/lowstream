@@ -18,34 +18,36 @@ import androidx.compose.ui.unit.dp
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 
 /**
- * Official Lowstream geometric mark from docs/lowstream.svg (64x64 viewBox):
- * an architectural L cradling a right-pointing play triangle.
+ * Split Void geometric mark (07): two brutalist Swiss blocks forming a silent 'l'
+ * and screen mass over a low accent floor bar. True transparent canvas.
  */
 @Composable
 fun LowstreamLogo(
     modifier: Modifier = Modifier,
-    size: Dp = 22.dp,
+    size: Dp = 20.dp,
     tint: Color = LowstreamThemeTokens.colors.ink,
+    accent: Color = LowstreamThemeTokens.colors.accent,
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = this.size.width / 64f
-        val lShape = Path().apply {
-            moveTo(15f * s, 13f * s)
-            lineTo(23f * s, 13f * s)
-            lineTo(23f * s, 43f * s)
-            lineTo(51f * s, 43f * s)
-            lineTo(51f * s, 51f * s)
-            lineTo(15f * s, 51f * s)
-            close()
-        }
-        val play = Path().apply {
-            moveTo(26f * s, 13f * s)
-            lineTo(51f * s, 26.5f * s)
-            lineTo(26f * s, 40f * s)
-            close()
-        }
-        drawPath(lShape, color = tint)
-        drawPath(play, color = tint)
+        // Left monolith pillar ('l')
+        drawRect(
+            color = tint,
+            topLeft = Offset(8f * s, 8f * s),
+            size = Size(14f * s, 48f * s),
+        )
+        // Upper screen slab
+        drawRect(
+            color = tint,
+            topLeft = Offset(28f * s, 8f * s),
+            size = Size(28f * s, 32.5f * s),
+        )
+        // Lower accent floor bar ('stream')
+        drawRect(
+            color = accent,
+            topLeft = Offset(28f * s, 46f * s),
+            size = Size(28f * s, 10f * s),
+        )
     }
 }
 

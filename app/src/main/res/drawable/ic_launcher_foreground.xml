@@ -4,7 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Split Void: left monolith pillar -->
     <path
         android:fillColor="#ECEAE3"
-        android:pathData="M37,35H45V65H73V73H37Z M48,35L73,48.5L48,62Z" />
+        android:pathData="M31,31H44.5V77H31Z" />
+    <!-- Split Void: upper screen slab -->
+    <path
+        android:fillColor="#ECEAE3"
+        android:pathData="M50,31H77V62H50Z" />
+    <!-- Split Void: Shinonome dawn-coral floor bar -->
+    <path
+        android:fillColor="#FF734C"
+        android:pathData="M50,67.5H77V77H50Z" />
 </vector>
