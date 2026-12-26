@@ -4,7 +4,7 @@ import dev.lowstream.app.model.Formatters
 
 internal object DatabaseLogic {
     const val DB_NAME = "lowstream.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     val TABLES = listOf(
         "subscriptions",
@@ -14,6 +14,7 @@ internal object DatabaseLogic {
         "playlist_items",
         "bookmarks",
         "downloads",
+        "not_interested",
     )
 
     fun computeWatchProgress(positionMs: Long, durationMs: Long): Float =

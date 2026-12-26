@@ -120,4 +120,31 @@ class TasteProfileTest {
         // SameCh should not appear 3 times in a row when OtherCh is available
         assertFalse(ranked[0].channelName == "SameCh" && ranked[1].channelName == "SameCh" && ranked[2].channelName == "SameCh")
     }
+
+    @Test fun notInterestedHidesExactVideoAndDemotesSimilarTopicAndChannel() {
+        val history = listOf(
+            vid("h1", "Origami Crane Folding Tutorial", "PaperLab"),
+            vid("h2", "Origami Frog Easy Folding", "PaperLab"),
+            vid("h3", "Kotlin Coroutines Deep Dive", "CodeLab"),
+            vid("h4", "Kotlin Compose State Guide", "CodeLab"),
+        )
+        val dismissed = listOf(
+            DismissedVideo("o1", "Origami Crane Folding Tutorial", "PaperLab", "https://youtube.com/@PaperLab", 100L),
+            DismissedVideo("o2", "Origami Boat Easy Tutorial", "PaperLab", "https://youtube.com/@PaperLab", 200L),
+        )
+        val profile = TasteProfile.build(history, notInterested = dismissed)
+        assertTrue("o1" in profile.dismissedIds)
+        assertTrue("paperlab" in profile.penalizedChannels)
+        assertFalse(profile.topics.any { it.key.contains("origami") })
+
+        val candidates = listOf(
+            vid("o1", "Origami Crane Folding Tutorial", "PaperLab"),
+            vid("o3", "Origami Dragon Advanced", "PaperLab"),
+            vid("k1", "Kotlin Flow Architecture", "CodeLab"),
+        )
+        val ranked = profile.rankRecommendations(listOf(1.0 to candidates), limit = 10)
+        assertFalse(ranked.any { it.id == "o1" })
+        assertFalse(ranked.any { it.id == "o3" })
+        assertEquals(listOf("k1"), ranked.map { it.id })
+    }
 }

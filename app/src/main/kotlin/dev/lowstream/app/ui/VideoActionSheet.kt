@@ -37,6 +37,7 @@ fun VideoActionSheet(
     onAddToQueue: () -> Unit,
     onToggleWatchLater: () -> Unit,
     onSaveToPlaylist: () -> Unit,
+    onNotInterested: () -> Unit,
     onOpenChannel: (ChannelItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -115,6 +116,15 @@ fun VideoActionSheet(
                 onClick = {
                     onDismiss()
                     onSaveToPlaylist()
+                },
+            )
+            NavRow(
+                title = "Not interested",
+                subtitle = "Hide and show less like this",
+                showChevron = false,
+                onClick = {
+                    onDismiss()
+                    onNotInterested()
                 },
             )
             if (video.channelUrl.isNotBlank()) {

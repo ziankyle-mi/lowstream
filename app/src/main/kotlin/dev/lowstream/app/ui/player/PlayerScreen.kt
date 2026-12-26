@@ -129,6 +129,7 @@ fun PlayerScreen(
     onSponsorBlockChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onLoadComments: suspend (String) -> CommentsPage,
+    notInterestedIds: Set<String> = emptySet(),
     onPlayRelated: (VideoItem) -> Unit,
     onQueueRelated: (VideoItem) -> Unit,
     onMoreRelated: (VideoItem) -> Unit,
@@ -137,8 +138,10 @@ fun PlayerScreen(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val video = playback.activeVideo ?: return
-    val relatedVideos = remember(playback.details?.relatedVideos, video.id) {
-        playback.details?.relatedVideos.orEmpty().filter { it.id != video.id }.take(12)
+    val relatedVideos = remember(playback.details?.relatedVideos, video.id, notInterestedIds) {
+        playback.details?.relatedVideos.orEmpty()
+            .filter { it.id != video.id && it.id !in notInterestedIds }
+            .take(12)
     }
     var showSheet by remember(video.id) { mutableStateOf(false) }
     var sheetTab by remember(video.id) { mutableStateOf(PlaybackTab.SPEED) }

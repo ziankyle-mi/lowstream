@@ -179,6 +179,15 @@ data class LocalPlaylist(
 )
 
 @Immutable
+data class DismissedVideo(
+    val videoId: String,
+    val title: String,
+    val channelName: String,
+    val channelUrl: String,
+    val createdAt: Long,
+)
+
+@Immutable
 data class CommentItem(
     val id: String,
     val author: String,

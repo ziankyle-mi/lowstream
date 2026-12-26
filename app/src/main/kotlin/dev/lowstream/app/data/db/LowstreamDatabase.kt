@@ -123,7 +123,26 @@ class LowstreamDatabase(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent(),
         )
+        createNotInterestedTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createNotInterestedTable(db)
+        }
+    }
+
+    private fun createNotInterestedTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS not_interested (
+                video_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                channel_name TEXT NOT NULL DEFAULT '',
+                channel_url TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
 }

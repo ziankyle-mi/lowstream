@@ -64,6 +64,7 @@ fun SettingsScreen(
     prefs: AppPrefs,
     cacheBytes: Long,
     historyCount: Int,
+    notInterestedCount: Int,
     onBack: () -> Unit,
     onSelectQuality: (String) -> Unit,
     onBackgroundAudioChange: (Boolean) -> Unit,
@@ -72,6 +73,7 @@ fun SettingsScreen(
     onThemePaletteChange: (ThemePalette) -> Unit,
     onThemeAccentChange: (ThemeAccent) -> Unit,
     onClearHistory: () -> Unit,
+    onClearNotInterested: () -> Unit,
     onClearCache: () -> Unit,
 ) {
     val colors = LowstreamThemeTokens.colors
@@ -190,6 +192,19 @@ fun SettingsScreen(
                 trailing = {
                     Text(
                         text = "$historyCount ${if (historyCount == 1) "video" else "videos"}",
+                        color = colors.muted,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 13.sp,
+                    )
+                },
+            )
+            SettingRow(
+                title = "Reset hidden videos",
+                subtitle = "Clears your Not interested list",
+                onClick = if (notInterestedCount > 0) onClearNotInterested else null,
+                trailing = {
+                    Text(
+                        text = "$notInterestedCount hidden",
                         color = colors.muted,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 13.sp,

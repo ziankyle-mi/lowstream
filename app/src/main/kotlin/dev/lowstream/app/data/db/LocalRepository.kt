@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.StatFs
 import dev.lowstream.app.model.BookmarkItem
 import dev.lowstream.app.model.ChannelItem
+import dev.lowstream.app.model.DismissedVideo
 import dev.lowstream.app.model.DownloadItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.LocalPlaylist
@@ -41,6 +42,9 @@ class LocalRepository(private val context: Context) {
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
 
+    private val _notInterested = MutableStateFlow<List<DismissedVideo>>(emptyList())
+    val notInterested: StateFlow<List<DismissedVideo>> = _notInterested.asStateFlow()
+
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val initialRead = CoroutineScope(SupervisorJob() + io).launch { refreshAllSync() }
 
@@ -54,6 +58,7 @@ class LocalRepository(private val context: Context) {
         _playlists.value = readPlaylists(db)
         _bookmarks.value = readBookmarks(db)
         _downloads.value = readDownloads(db)
+        _notInterested.value = readNotInterested(db)
     }
 
     suspend fun toggleSubscription(channel: ChannelItem): Boolean = withContext(io) {
@@ -316,6 +321,31 @@ class LocalRepository(private val context: Context) {
         _history.value = emptyList()
     }
 
+    suspend fun markNotInterested(video: VideoItem) = withContext(io) {
+        val db = dbHelper.writableDatabase
+        val cv = ContentValues().apply {
+            put("video_id", video.id)
+            put("title", video.title)
+            put("channel_name", video.channelName)
+            put("channel_url", video.channelUrl)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("not_interested", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        _notInterested.value = readNotInterested(db)
+    }
+
+    suspend fun restoreNotInterested(videoId: String) = withContext(io) {
+        val db = dbHelper.writableDatabase
+        db.delete("not_interested", "video_id = ?", arrayOf(videoId))
+        _notInterested.value = readNotInterested(db)
+    }
+
+    suspend fun clearNotInterested() = withContext(io) {
+        val db = dbHelper.writableDatabase
+        db.delete("not_interested", null, null)
+        _notInterested.value = emptyList()
+    }
+
     private fun directorySize(dir: File?): Long {
         if (dir == null || !dir.exists()) return 0L
         if (dir.isFile) return dir.length()
@@ -472,6 +502,27 @@ class LocalRepository(private val context: Context) {
                         progress = c.getFloat(11),
                         status = status,
                         createdAt = c.getLong(13),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readNotInterested(db: SQLiteDatabase): List<DismissedVideo> {
+        val list = mutableListOf<DismissedVideo>()
+        db.rawQuery(
+            "SELECT video_id, title, channel_name, channel_url, created_at FROM not_interested ORDER BY created_at DESC LIMIT 200",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    DismissedVideo(
+                        videoId = c.getString(0),
+                        title = c.getString(1),
+                        channelName = c.getString(2),
+                        channelUrl = c.getString(3),
+                        createdAt = c.getLong(4),
                     ),
                 )
             }

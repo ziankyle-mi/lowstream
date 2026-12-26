@@ -54,6 +54,7 @@ fun SubRouteHost(
     prefs: AppPrefs,
     subs: List<ChannelItem>,
     historyCount: Int,
+    notInterestedCount: Int,
     watchLater: List<VideoItem>,
     playlists: List<LocalPlaylist>,
     bookmarks: List<BookmarkItem>,
@@ -69,6 +70,7 @@ fun SubRouteHost(
     onMore: (VideoItem) -> Unit,
     onToggleSubscription: (ChannelItem) -> Unit,
     onHistoryCleared: () -> Unit,
+    onNotInterestedCleared: () -> Unit,
 ) {
     when (route) {
         SubRoute.Subscriptions -> SubscriptionsScreen(
@@ -160,6 +162,7 @@ fun SubRouteHost(
             prefs = prefs,
             cacheBytes = cacheBytes,
             historyCount = historyCount,
+            notInterestedCount = notInterestedCount,
             onBack = onPop,
             onSelectQuality = container.prefs::setDefaultQuality,
             onBackgroundAudioChange = container.prefs::setBackgroundAudio,
@@ -172,6 +175,13 @@ fun SubRouteHost(
                     container.repo.clearHistory()
                     onHistoryCleared()
                     snackbarHost.showSnackbar("Watch history cleared", duration = SnackbarDuration.Short)
+                }
+            },
+            onClearNotInterested = {
+                scope.launch {
+                    container.repo.clearNotInterested()
+                    onNotInterestedCleared()
+                    snackbarHost.showSnackbar("Hidden videos reset", duration = SnackbarDuration.Short)
                 }
             },
             onClearCache = {

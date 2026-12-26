@@ -41,6 +41,8 @@ fun PlayerHost(
     val subs by container.repo.subscriptions.collectAsStateWithLifecycle()
     val watchLater by container.repo.watchLater.collectAsStateWithLifecycle()
     val downloads by container.repo.downloads.collectAsStateWithLifecycle()
+    val notInterested by container.repo.notInterested.collectAsStateWithLifecycle()
+    val notInterestedIds = remember(notInterested) { notInterested.map { it.videoId }.toSet() }
     val progress by container.playback.progress.collectAsStateWithLifecycle()
     val isSub = subs.any { it.url == active.channelUrl }
     val channel = ChannelItem(
@@ -145,6 +147,7 @@ fun PlayerHost(
                 container.playback.play(active, progress.positionMs, forceAudioOnly = false, forceRefresh = true)
             },
             onLoadComments = { url -> container.extractor.getComments(url, active.channelUrl) },
+            notInterestedIds = notInterestedIds,
             onPlayRelated = { playVideo(it, 0L, false) },
             onQueueRelated = onQueue,
             onMoreRelated = onMore,

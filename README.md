@@ -23,7 +23,7 @@ UI copy uses Inter (400 / 600 / 700, tight `-0.03em` display tracking) and times
 
 ## Screens & Features
 
-1. **Feed:** Top (on-device taste-tuned feed), Podcasts, Essays, Coding, Music, Gaming, Tech, Science, and Film tabs, pull-to-refresh, continue watching strip, offline banner, and row overflow (`⋮`) + long-press actions.
+1. **Feed:** Top (on-device taste-tuned feed with **Not interested** hiding + negative keyword/channel signals), Podcasts, Essays, Coding, Music, Gaming, Tech, Science, and Film tabs, pull-to-refresh, continue watching strip, offline banner, and row overflow (`⋮`) + long-press actions.
 2. **Search:** Quiet hairline search bar, quick topic links, Videos / Channels / Long-form filters, paginated results.
 3. **Subscriptions:** Channel avatar strip and uploads grouped by local date.
 4. **Channel:** `Videos`, `Playlists`, and `About` tabs.

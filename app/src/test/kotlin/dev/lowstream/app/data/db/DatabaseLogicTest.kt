@@ -8,9 +8,18 @@ import org.junit.Test
 class DatabaseLogicTest {
 
     @Test fun schemaDefinesAllExpectedTables() {
-        assertEquals(1, DatabaseLogic.DB_VERSION)
+        assertEquals(2, DatabaseLogic.DB_VERSION)
         assertEquals(
-            listOf("subscriptions", "history", "watch_later", "playlists", "playlist_items", "bookmarks", "downloads"),
+            listOf(
+                "subscriptions",
+                "history",
+                "watch_later",
+                "playlists",
+                "playlist_items",
+                "bookmarks",
+                "downloads",
+                "not_interested",
+            ),
             DatabaseLogic.TABLES,
         )
     }

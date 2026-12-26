@@ -186,7 +186,8 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
         val ranked = profile.rankRecommendations(buckets, limit = 24)
         if (ranked.size >= 6) ranked
         else {
-            val fallback = feedForCategory("Top").filterNot { it.id in profile.watchedIds }
+            val fallback = feedForCategory("Top")
+                .filterNot { it.id in profile.watchedIds || it.id in profile.dismissedIds }
             (ranked + fallback).distinctBy { it.id }
         }
     }

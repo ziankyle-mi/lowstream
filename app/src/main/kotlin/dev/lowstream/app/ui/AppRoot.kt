@@ -94,6 +94,8 @@ fun AppRoot(
     val playlists by container.repo.playlists.collectAsStateWithLifecycle()
     val bookmarks by container.repo.bookmarks.collectAsStateWithLifecycle()
     val downloads by container.repo.downloads.collectAsStateWithLifecycle()
+    val notInterested by container.repo.notInterested.collectAsStateWithLifecycle()
+    val notInterestedIds = remember(notInterested) { notInterested.map { it.videoId }.toSet() }
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
     val pagerState = rememberPagerState(initialPage = selectedTab.ordinal, pageCount = { MainTab.entries.size })
@@ -131,8 +133,8 @@ fun AppRoot(
         value = withContext(Dispatchers.IO) { container.repo.storageStats() }
     }
 
-    val tasteProfile = remember(history, watchLater, subs, bookmarks) {
-        TasteProfile.build(history, watchLater, subs, bookmarks)
+    val tasteProfile = remember(history, watchLater, subs, bookmarks, notInterested) {
+        TasteProfile.build(history, watchLater, subs, bookmarks, notInterested)
     }
 
     fun loadFeed(category: String) {
@@ -145,13 +147,16 @@ fun AppRoot(
                     container.repo.watchLater.value,
                     container.repo.subscriptions.value,
                     container.repo.bookmarks.value,
+                    container.repo.notInterested.value,
                 )
                 container.extractor.recommendedFeed(profile)
             } else {
                 container.extractor.feedForCategory(picked)
             }
-            items.firstOrNull()?.let { hero -> container.extractor.prefetchStream(hero.url) }
-            Results(items)
+            val dismissed = container.repo.notInterested.value.map { it.videoId }.toSet()
+            val visible = items.filterNot { it.id in dismissed }
+            visible.firstOrNull()?.let { hero -> container.extractor.prefetchStream(hero.url) }
+            Results(visible)
         }
     }
 
@@ -321,6 +326,7 @@ fun AppRoot(
                                 prefs = prefs,
                                 subs = subs,
                                 historyCount = history.size,
+                                notInterestedCount = notInterested.size,
                                 watchLater = watchLater,
                                 playlists = playlists,
                                 bookmarks = bookmarks,
@@ -341,6 +347,9 @@ fun AppRoot(
                                 onHistoryCleared = {
                                     if (feedCategory == FeedCategories.first()) loadFeed(feedCategory)
                                 },
+                                onNotInterestedCleared = {
+                                    if (feedCategory == FeedCategories.first()) loadFeed(feedCategory)
+                                },
                             )
                         } else {
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -359,9 +368,11 @@ fun AppRoot(
                                         when (tab) {
                                             MainTab.FEED -> FeedScreen(
                                                 selectedCategory = feedCategory,
-                                                videos = feed.results.videos,
-                                                continueWatching = if (feedCategory == FeedCategories.first()) remember(history) {
-                                                    history.filter { it.watchedProgress in 0.03f..0.92f }.take(8)
+                                                videos = remember(feed.results.videos, notInterestedIds) {
+                                                    feed.results.videos.filterNot { it.id in notInterestedIds }
+                                                },
+                                                continueWatching = if (feedCategory == FeedCategories.first()) remember(history, notInterestedIds) {
+                                                    history.filter { it.watchedProgress in 0.03f..0.92f && it.id !in notInterestedIds }.take(8)
                                                 } else emptyList(),
                                                 tunedTopics = if (feedCategory == FeedCategories.first()) {
                                                     tasteProfile.summaryLabels(3)
@@ -494,6 +505,23 @@ fun AppRoot(
                     }
                 },
                 onSaveToPlaylist = { saving = video },
+                onNotInterested = {
+                    scope.launch {
+                        container.repo.markNotInterested(video)
+                        if (playback.activeVideo?.id != video.id) {
+                            container.playback.removeFromQueue(video.id)
+                        }
+                        snackbarHost.currentSnackbarData?.dismiss()
+                        val res = snackbarHost.showSnackbar(
+                            "Won’t recommend this again",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            container.repo.restoreNotInterested(video.id)
+                        }
+                    }
+                },
                 onOpenChannel = { ch ->
                     overlay = PlayerOverlay.COLLAPSED
                     openChannel(ch)

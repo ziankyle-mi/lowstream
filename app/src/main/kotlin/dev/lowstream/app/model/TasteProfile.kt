@@ -28,6 +28,9 @@ data class TasteProfile(
     val topics: List<InterestTopic>,
     val channels: List<ChannelAffinity>,
     val watchedIds: Set<String>,
+    val dismissedIds: Set<String> = emptySet(),
+    val penalizedTopics: Map<String, Double> = emptyMap(),
+    val penalizedChannels: Set<String> = emptySet(),
 ) {
     val isPersonalized: Boolean get() = topics.isNotEmpty() || channels.isNotEmpty()
 
@@ -94,6 +97,11 @@ data class TasteProfile(
                 score += topic.points
             }
         }
+        for ((term, penalty) in penalizedTopics) {
+            if (containsPhrase(normTitle, term)) {
+                score -= penalty
+            }
+        }
         val chMatch = channels.firstOrNull {
             (it.url.isNotBlank() && it.url == video.channelUrl) ||
                 (normChannel.isNotBlank() && it.name.lowercase(Locale.US) == normChannel)
@@ -101,11 +109,14 @@ data class TasteProfile(
         if (chMatch != null) {
             score += chMatch.points * 0.65
         }
+        if (normChannel.isNotBlank() && normChannel in penalizedChannels) {
+            score -= 18.0
+        }
         return score
     }
 
     /**
-     * Merges candidates from weighted query buckets, excludes already-watched videos,
+     * Merges candidates from weighted query buckets, excludes already-watched and dismissed videos,
      * and interleaves proportionally to each bucket's weight while prioritizing
      * highest-scoring matches.
      */
@@ -113,12 +124,13 @@ data class TasteProfile(
         buckets: List<Pair<Double, List<VideoItem>>>,
         limit: Int = 24,
     ): List<VideoItem> {
-        val seen = HashSet<String>(watchedIds)
+        val seen = HashSet<String>(watchedIds + dismissedIds)
         val rankedBuckets = buckets.mapNotNull { (weight, items) ->
             val fresh = items
                 .filter { it.id !in seen && (it.durationSec == 0L || it.durationSec >= 60L) }
                 .distinctBy { it.id }
                 .sortedByDescending { scoreVideo(it) }
+                .filter { scoreVideo(it) > -20.0 }
             if (fresh.isEmpty()) null else weight to fresh.toMutableList()
         }
         if (rankedBuckets.isEmpty()) return emptyList()
@@ -170,13 +182,18 @@ data class TasteProfile(
             watchLater: List<VideoItem> = emptyList(),
             subscriptions: List<ChannelItem> = emptyList(),
             bookmarks: List<BookmarkItem> = emptyList(),
+            notInterested: List<DismissedVideo> = emptyList(),
         ): TasteProfile {
             val topicPoints = mutableMapOf<String, Double>()
             val topicDocs = mutableMapOf<String, MutableSet<String>>()
             val channelPoints = mutableMapOf<String, Pair<String, Double>>() // key -> (displayName, pts)
             val channelUrls = mutableMapOf<String, String>()
+            val dismissedIds = notInterested.map { it.videoId }.toSet()
+            val penalizedTopics = mutableMapOf<String, Double>()
+            val penalizedChannels = mutableSetOf<String>()
 
             fun addVideoSignal(video: VideoItem, weight: Double) {
+                if (video.id in dismissedIds) return
                 val terms = extractTerms(video.title)
                 for ((term, isBigram) in terms) {
                     val mult = if (isBigram) 1.35 else 1.0
@@ -214,8 +231,29 @@ data class TasteProfile(
                 }
             }
 
+            // "Not interested" penalizes exact video, its keywords, and its channel strongly
+            notInterested.take(80).forEach { item ->
+                val terms = extractTerms(item.title)
+                for ((term, isBigram) in terms) {
+                    val penalty = if (isBigram) 34.0 else 28.0
+                    topicPoints[term] = (topicPoints[term] ?: 0.0) - penalty
+                    penalizedTopics[term] = (penalizedTopics[term] ?: 0.0) + penalty
+                }
+                val chName = item.channelName.trim()
+                if (chName.isNotBlank()) {
+                    val key = chName.lowercase(Locale.US)
+                    penalizedChannels.add(key)
+                    channelPoints[key]?.let { (display, prev) ->
+                        channelPoints[key] = display to (prev - 30.0)
+                    }
+                }
+            }
+
             // Reward repeated topics (e.g. watching 5 GTA 5 videos rockets "gta 5" to the top)
+            // Drop any topic containing a word explicitly rejected via "Not interested".
             val scoredTopics = topicPoints.mapNotNull { (term, rawPts) ->
+                val words = term.split(' ')
+                if (words.any { (penalizedTopics[it] ?: 0.0) >= 28.0 }) return@mapNotNull null
                 val docs = topicDocs[term]?.size ?: 1
                 val repeatBoost = 1.0 + 0.40 * (docs - 1).coerceAtMost(6)
                 val finalPts = rawPts * repeatBoost
@@ -241,12 +279,20 @@ data class TasteProfile(
             val filteredTopics = chosen
 
             val rankedChannels = channelPoints.entries
+                .filter { it.value.second >= 6.0 }
                 .map { (key, pair) -> ChannelAffinity(pair.first, channelUrls[key].orEmpty(), pair.second) }
                 .sortedByDescending { it.points }
                 .take(8)
 
             val watchedIds = history.map { it.id }.toSet()
-            return TasteProfile(filteredTopics, rankedChannels, watchedIds)
+            return TasteProfile(
+                topics = filteredTopics,
+                channels = rankedChannels,
+                watchedIds = watchedIds,
+                dismissedIds = dismissedIds,
+                penalizedTopics = penalizedTopics,
+                penalizedChannels = penalizedChannels,
+            )
         }
 
         internal fun extractTerms(title: String): List<Pair<String, Boolean>> {
