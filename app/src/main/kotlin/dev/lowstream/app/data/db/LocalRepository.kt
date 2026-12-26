@@ -81,36 +81,6 @@ class LocalRepository(private val context: Context) {
     fun isSubscribed(channelUrl: String): Boolean =
         _subscriptions.value.any { it.url == channelUrl }
 
-    /** Imports channels transactionally without overwriting existing subscriptions. Returns newly added count. */
-    suspend fun importSubscriptions(channels: List<ChannelItem>): Int = withContext(io) {
-        if (channels.isEmpty()) return@withContext 0
-        val db = dbHelper.writableDatabase
-        var added = 0
-        val now = System.currentTimeMillis()
-        db.beginTransaction()
-        try {
-            channels.forEachIndexed { idx, channel ->
-                val cv = ContentValues().apply {
-                    put("url", channel.url)
-                    put("id", channel.id)
-                    put("name", channel.name)
-                    put("avatar_url", channel.avatarUrl)
-                    put("subscriber_count", channel.subscriberCount)
-                    put("video_count", channel.videoCount)
-                    put("description", channel.description)
-                    put("subscribed_at", now - idx)
-                }
-                val rowId = db.insertWithOnConflict("subscriptions", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-                if (rowId != -1L) added++
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-        _subscriptions.value = readSubscriptions(db)
-        added
-    }
-
     private fun isSubscribedSync(channelUrl: String): Boolean {
         val db = dbHelper.readableDatabase
         db.rawQuery("SELECT 1 FROM subscriptions WHERE url = ? LIMIT 1", arrayOf(channelUrl)).use {

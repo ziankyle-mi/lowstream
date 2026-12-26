@@ -8,7 +8,7 @@ A no-account Android video client built with Kotlin, Jetpack Compose, and Media3
 
 ## Interface
 
-Two fixed palettes replace Material You dynamic color, following system theme by default:
+Two base polarities plus six curated architectural palettes (**Editorial**, **Pure Void**, **Shinonome**, **Sumi**, **Koke**, **Aizome**) and six restrained accent-dot overrides (**Auto**, **Coral**, **Mono**, **Lavender**, **Amber**, **Sage**) replace Material You dynamic color, following system theme by default with smooth 180ms transitions:
 
 | Token | Light | Dark |
 |---|---|---|
@@ -27,12 +27,12 @@ UI copy uses Inter (400 / 600 / 700, tight `-0.03em` display tracking) and times
 2. **Search:** Quiet hairline search bar, quick topic links, Videos / Channels / Long-form filters, paginated results.
 3. **Subscriptions:** Channel avatar strip and uploads grouped by local date.
 4. **Channel:** `Videos`, `Playlists`, and `About` tabs.
-5. **Player:** 16:9 Media3 surface, double-tap ±10s seek, vertical swipe-down-to-collapse with haptics, chapter-notched seek bar, quick speed / captions / quality / audio controls, HD offline download, Save sheet, Chapters, expandable Description, **Up Next / Related** videos, immersive landscape fullscreen, and Picture-in-Picture.
+5. **Player:** 16:9 Media3 surface, fast-start buffering (600ms initial buffer, hardware `avc1` priority, hero/Up Next stream prefetching), double-tap ±10s seek, vertical swipe-down-to-collapse with haptics, chapter-notched seek bar, quick speed / captions / quality / audio controls, HD offline download, Save sheet, **Comments & threaded replies**, Chapters, expandable Description, **Up Next / Related** videos, immersive landscape fullscreen, and Picture-in-Picture.
 6. **Playback settings:** Tabbed speed (`0.5×`–`2.0×`), resolution, original and dubbed audio tracks, TTML/WebVTT captions, background audio, and SponsorBlock toggle.
 7. **Audio player:** Full-color artwork, 10s skip, timestamp bookmarking, swipe-down-to-collapse, Up Next peek.
 8. **Up Next queue:** Reorder, remove, and remaining time readout.
 9. **Saved & Downloads:** Recent history strip with progress rules, HD/audio offline files, Watch Later, local Playlists, Audio Bookmarks, storage bar.
-10. **Settings:** Preferred quality, background audio, SponsorBlock toggle, System/Light/Dark appearance, **OPML import & export**, history reset, and cache clear.
+10. **Settings:** Preferred quality, background audio, SponsorBlock toggle, customizable Appearance (System/Light/Dark + 6 palettes + 6 accent dots + live preview), history reset, and cache clear.
 11. **Deep links & Lock-screen controls:** Opens validated `youtube.com`, `m.youtube.com`, `music.youtube.com`, and `youtu.be` video (with `t=` timestamps), channel, and playlist links directly; exposes lock-screen/notification Media3 controls.
 
 ## Reliability & Privacy
@@ -41,22 +41,22 @@ UI copy uses Inter (400 / 600 / 700, tight `-0.03em` display tracking) and times
 - **HD offline downloads:** `DownloadWorker` downloads separate HD video + original audio tracks and muxes them locally via Android's `MediaMuxer` (falling back to muxed streams when needed), with atomic `.part` writes and `MediaExtractor` track verification.
 - **Original audio priority:** Defaults to the video's original track rather than device-locale auto-dubs; dubs remain selectable in Playback settings.
 - **Privacy-preserving SponsorBlock:** Queries SponsorBlock's k-anonymous 4-character SHA-256 hash-prefix endpoint (`/api/skipSegments/{prefix}`) and filters locally instead of sending plaintext video IDs.
-- **Local-only data:** Zero Google account, zero analytics, zero tracking headers, `android:allowBackup="false"` with explicit cloud-backup/device-transfer exclusion rules, strict UID enforcement on `PlayerService` custom commands, and XXE-hardened OPML/URL validation.
+- **Local-only data:** Zero Google account, zero analytics, zero tracking headers, `android:allowBackup="false"` with explicit cloud-backup/device-transfer exclusion rules, strict UID enforcement on `PlayerService` custom commands, and allowlisted deep-link URL validation.
 
 ## Stack and Layout
 
 ```text
 app/src/main/kotlin/dev/lowstream/app/
   model/       immutable models, fallback & download selection, error classification,
-               deep-link & OPML parsers, TasteProfile, formatters
+               deep-link parser, TasteProfile, formatters
   data/
-    extractor/ NewPipeExtractor wrapper, OkHttp downloader, k-anonymous SponsorBlock client
+    extractor/ NewPipeExtractor wrapper (with stream cache/prefetch & comments), OkHttp downloader, k-anonymous SponsorBlock client
     db/        SQLiteOpenHelper schema, DatabaseLogic, Flow-backed LocalRepository
     prefs/     SharedPreferences store (defaults to ThemeMode.SYSTEM)
-  playback/    Media3 MediaSessionService and fallback-aware PlaybackController
+  playback/    Media3 MediaSessionService (tuned LoadControl) and fallback-aware PlaybackController
   download/    WorkManager foreground DownloadWorker with local MediaMuxer HD muxing
   ui/
-    AppRoot.kt, SubRouteHost.kt, SystemBarsController.kt, OpmlTransfer.kt, VideoActionSheet.kt
+    AppRoot.kt, SubRouteHost.kt, SystemBarsController.kt, VideoActionSheet.kt
     theme/     light/dark tokens, bundled fonts, flat press indication, reduced-motion support
     components/ shared masthead, chips, hairline rules, seek bar, icons, media rows
     feed/ search/ subs/ channel/ player/ saved/ settings/

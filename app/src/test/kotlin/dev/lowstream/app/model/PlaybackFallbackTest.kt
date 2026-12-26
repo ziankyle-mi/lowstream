@@ -134,4 +134,15 @@ class PlaybackFallbackTest {
         assertEquals("Connection interrupted", timeout.title)
         assertTrue(timeout.canRetry)
     }
+
+    @Test fun prefersHardwareFriendlyAvc1OverVp9AndAv1AtSameResolution() {
+        val av1 = StreamOption("1080p", 1080, "https://cdn/av1.mp4", true, "video/mp4", codec = "av01.0.08M.08")
+        val vp9 = StreamOption("1080p", 1080, "https://cdn/vp9.webm", true, "video/webm", codec = "vp9")
+        val avc = StreamOption("1080p", 1080, "https://cdn/avc.mp4", true, "video/mp4", codec = "avc1.640028")
+        val codecDetails = details.copy(videoOptions = listOf(av1, vp9, avc))
+        val ordered = codecDetails.playableVideos(preferVideoOnly = true)
+        assertEquals("https://cdn/avc.mp4", ordered[0].url)
+        assertEquals("https://cdn/vp9.webm", ordered[1].url)
+        assertEquals("https://cdn/av1.mp4", ordered[2].url)
+    }
 }

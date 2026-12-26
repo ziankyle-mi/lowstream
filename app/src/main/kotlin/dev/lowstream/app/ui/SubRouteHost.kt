@@ -68,8 +68,6 @@ fun SubRouteHost(
     onQueue: (VideoItem) -> Unit,
     onMore: (VideoItem) -> Unit,
     onToggleSubscription: (ChannelItem) -> Unit,
-    onExportSubscriptions: () -> Unit,
-    onImportSubscriptions: () -> Unit,
     onHistoryCleared: () -> Unit,
 ) {
     when (route) {
@@ -167,8 +165,8 @@ fun SubRouteHost(
             onBackgroundAudioChange = container.prefs::setBackgroundAudio,
             onSponsorBlockChange = container.prefs::setSponsorBlockEnabled,
             onThemeModeChange = container.prefs::setThemeMode,
-            onImportSubscriptions = onImportSubscriptions,
-            onExportSubscriptions = onExportSubscriptions,
+            onThemePaletteChange = container.prefs::setThemePalette,
+            onThemeAccentChange = container.prefs::setThemeAccent,
             onClearHistory = {
                 scope.launch {
                     container.repo.clearHistory()

@@ -1,7 +1,9 @@
 package dev.lowstream.app.ui.theme
 
 import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.FocusInteraction
@@ -25,7 +27,9 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.lowstream.app.model.ThemeAccent
 import dev.lowstream.app.model.ThemeMode
+import dev.lowstream.app.model.ThemePalette
 import kotlinx.coroutines.launch
 
 val LocalLowstreamColors = staticCompositionLocalOf { LightLowstreamColors }
@@ -96,6 +100,8 @@ private class FlatPressIndication(private val color: Color, private val focusCol
 @Composable
 fun LowstreamTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    themePalette: ThemePalette = ThemePalette.EDITORIAL,
+    themeAccent: ThemeAccent = ThemeAccent.AUTO,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -103,7 +109,27 @@ fun LowstreamTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val palette = if (dark) DarkLowstreamColors else LightLowstreamColors
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    val target = resolveLowstreamColors(themePalette, themeAccent, dark)
+    val palette = if (reducedMotion) {
+        target
+    } else {
+        val spec = tween<Color>(180, easing = LowEase)
+        LowstreamColors(
+            surface = animateColorAsState(target.surface, spec, label = "thSurface").value,
+            soft = animateColorAsState(target.soft, spec, label = "thSoft").value,
+            ink = animateColorAsState(target.ink, spec, label = "thInk").value,
+            muted = animateColorAsState(target.muted, spec, label = "thMuted").value,
+            rule = animateColorAsState(target.rule, spec, label = "thRule").value,
+            accent = animateColorAsState(target.accent, spec, label = "thAccent").value,
+            isDark = target.isDark,
+        )
+    }
     val m3Colors = if (dark) {
         darkColorScheme(
             primary = palette.ink,
@@ -130,13 +156,6 @@ fun LowstreamTheme(
             outline = palette.rule,
             outlineVariant = palette.rule,
         )
-    }
-
-    val context = LocalContext.current
-    val reducedMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
     }
 
     MaterialTheme(colorScheme = m3Colors, typography = LowstreamTypography) {

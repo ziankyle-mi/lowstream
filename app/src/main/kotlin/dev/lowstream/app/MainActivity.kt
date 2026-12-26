@@ -42,7 +42,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefs by container.prefs.state.collectAsState()
-            LowstreamTheme(themeMode = prefs.themeMode) {
+            LowstreamTheme(
+                themeMode = prefs.themeMode,
+                themePalette = prefs.themePalette,
+                themeAccent = prefs.themeAccent,
+            ) {
                 AppRoot(
                     container = container,
                     onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,

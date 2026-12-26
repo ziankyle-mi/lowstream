@@ -9,6 +9,24 @@ enum class ThemeMode(val label: String) {
     DARK("Dark"),
 }
 
+enum class ThemePalette(val label: String) {
+    EDITORIAL("Editorial"),
+    PURE_VOID("Pure Void"),
+    SHINONOME("Shinonome"),
+    SUMI("Sumi"),
+    KOKE("Koke"),
+    AIZOME("Aizome"),
+}
+
+enum class ThemeAccent(val label: String) {
+    AUTO("Auto"),
+    CORAL("Coral"),
+    MONO("Mono"),
+    LAVENDER("Lavender"),
+    AMBER("Amber"),
+    SAGE("Sage"),
+}
+
 enum class SearchFilter(val label: String) {
     VIDEOS("Videos"),
     CHANNELS("Channels"),
@@ -161,11 +179,29 @@ data class LocalPlaylist(
 )
 
 @Immutable
+data class CommentItem(
+    val id: String,
+    val author: String,
+    val authorUrl: String,
+    val authorAvatarUrl: String,
+    val text: String,
+    val publishedText: String,
+    val likeCount: Long = -1L,
+    val isPinned: Boolean = false,
+    val isHearted: Boolean = false,
+    val isUploader: Boolean = false,
+    val replyCount: Int = 0,
+    val hasReplies: Boolean = false,
+)
+
+@Immutable
 data class AppPrefs(
     val defaultQuality: String = "1080p",
     val backgroundAudio: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themePalette: ThemePalette = ThemePalette.EDITORIAL,
+    val themeAccent: ThemeAccent = ThemeAccent.AUTO,
     val playbackSpeed: Float = 1.0f,
 )
 

@@ -76,7 +76,9 @@ fun PlayerHost(
             canReturnToVideo = !playback.audioFile || isOnline,
             downloadLabel = downloadLabel,
             onDownload = ::downloadAction,
-            onRetry = { playVideo(active, progress.positionMs, true) },
+            onRetry = {
+                container.playback.play(active, progress.positionMs, forceAudioOnly = true, forceRefresh = true)
+            },
             onOpenQueue = { onOverlay(PlayerOverlay.QUEUE) },
             onTogglePlay = container.playback::togglePlayPause,
             onSeek = container.playback::seekTo,
@@ -139,7 +141,10 @@ fun PlayerHost(
             onSelectQuality = container.playback::setQuality,
             onBackgroundAudioChange = container.prefs::setBackgroundAudio,
             onSponsorBlockChange = container.prefs::setSponsorBlockEnabled,
-            onRetry = { playVideo(active, progress.positionMs, false) },
+            onRetry = {
+                container.playback.play(active, progress.positionMs, forceAudioOnly = false, forceRefresh = true)
+            },
+            onLoadComments = { url -> container.extractor.getComments(url, active.channelUrl) },
             onPlayRelated = { playVideo(it, 0L, false) },
             onQueueRelated = onQueue,
             onMoreRelated = onMore,

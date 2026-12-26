@@ -69,6 +69,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import dev.lowstream.app.data.extractor.CommentsPage
 import dev.lowstream.app.model.AppPrefs
 import dev.lowstream.app.model.AudioOption
 import dev.lowstream.app.model.Formatters
@@ -90,6 +91,7 @@ import dev.lowstream.app.ui.theme.LowEase
 import dev.lowstream.app.ui.theme.LowstreamThemeTokens
 import dev.lowstream.app.ui.theme.tactileClickable
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -126,6 +128,7 @@ fun PlayerScreen(
     onBackgroundAudioChange: (Boolean) -> Unit,
     onSponsorBlockChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
+    onLoadComments: suspend (String) -> CommentsPage,
     onPlayRelated: (VideoItem) -> Unit,
     onQueueRelated: (VideoItem) -> Unit,
     onMoreRelated: (VideoItem) -> Unit,
@@ -139,6 +142,48 @@ fun PlayerScreen(
     }
     var showSheet by remember(video.id) { mutableStateOf(false) }
     var sheetTab by remember(video.id) { mutableStateOf(PlaybackTab.SPEED) }
+    var showComments by remember(video.id) { mutableStateOf(false) }
+    var commentsPage by remember(video.id) { mutableStateOf(CommentsPage()) }
+    var commentsLoaded by remember(video.id) { mutableStateOf(false) }
+    var commentsLoading by remember(video.id) { mutableStateOf(false) }
+    var commentsLoadingMore by remember(video.id) { mutableStateOf(false) }
+    var commentsFailed by remember(video.id) { mutableStateOf(false) }
+
+    fun loadInitialComments() {
+        if (commentsLoading || playback.isOfflineFile) return
+        commentsLoading = true
+        commentsFailed = false
+        scope.launch {
+            try {
+                commentsPage = onLoadComments(video.url)
+                commentsLoaded = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                commentsFailed = true
+            } finally {
+                commentsLoading = false
+            }
+        }
+    }
+
+    fun loadMoreComments() {
+        val next = commentsPage.next ?: return
+        if (commentsLoadingMore) return
+        commentsLoadingMore = true
+        scope.launch {
+            try {
+                commentsPage = commentsPage.append(next())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing comments on pagination failure
+            } finally {
+                commentsLoadingMore = false
+            }
+        }
+    }
+
     var showDescription by remember(video.id) { mutableStateOf(false) }
     var seekFlash by remember(video.id) { mutableStateOf<String?>(null) }
     var seekFlashToken by remember(video.id) { mutableStateOf(0) }
@@ -245,7 +290,8 @@ fun PlayerScreen(
                         }
                     },
             ) {
-                if (player != null && !playback.audioOnly && !playback.isLoading && playback.error == null) {
+                // Keep PlayerView mounted across loads so SurfaceView isn't torn down and recreated.
+                if (player != null && !playback.audioOnly && playback.error == null) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -265,7 +311,8 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
+                }
+                if (player == null || playback.audioOnly || playback.error != null || !playback.hasRenderedFirstFrame) {
                     AsyncImage(
                         model = video.thumbnailUrl,
                         contentDescription = video.title,
@@ -505,6 +552,63 @@ fun PlayerScreen(
                         Spacer(Modifier.height(8.dp))
                         HairlineRule(Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
 
+                        if (!playback.isOfflineFile) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .sizeIn(minHeight = 52.dp)
+                                    .tactileClickable(scale = 0.99f, role = Role.Button) {
+                                        showComments = true
+                                        if (!commentsLoaded) loadInitialComments()
+                                    }
+                                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Comments",
+                                            color = colors.ink,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (commentsPage.totalCount >= 0L) {
+                                            Text(
+                                                text = Formatters.countShort(commentsPage.totalCount),
+                                                color = colors.muted,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                    val preview = commentsPage.items.firstOrNull()?.let { c ->
+                                        "${c.author}: ${c.text.replace('\n', ' ')}"
+                                    } ?: if (commentsPage.disabled) "Comments are off" else "Read discussion"
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = preview,
+                                        color = colors.muted,
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                LowIcon(
+                                    kind = IconKind.CHEVRON_RIGHT,
+                                    contentDescription = "Open comments",
+                                    size = 16.dp,
+                                    tint = colors.muted,
+                                )
+                            }
+                            HairlineRule(Modifier.padding(horizontal = 20.dp), alpha = 0.55f)
+                        }
+
                         // Chapters Header
                         if (playback.chapters.isNotEmpty()) {
                             Row(
@@ -709,6 +813,18 @@ fun PlayerScreen(
             onSelectQuality = onSelectQuality,
             onBackgroundAudioChange = onBackgroundAudioChange,
             onSponsorBlockChange = onSponsorBlockChange,
+        )
+    }
+
+    if (showComments && !inPip) {
+        CommentsSheet(
+            page = commentsPage,
+            isLoading = commentsLoading,
+            isLoadingMore = commentsLoadingMore,
+            failed = commentsFailed,
+            onRetry = ::loadInitialComments,
+            onLoadMore = ::loadMoreComments,
+            onDismiss = { showComments = false },
         )
     }
 }

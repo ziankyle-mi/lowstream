@@ -117,9 +117,6 @@ fun AppRoot(
     var actionVideo by remember { mutableStateOf<VideoItem?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
 
-    val exportOpml = rememberOpmlExportLauncher(subs, container, scope, snackbarHost)
-    val importOpml = rememberOpmlImportLauncher(container, scope, snackbarHost)
-
     var feedCategory by rememberSaveable { mutableStateOf(FeedCategories.first()) }
     val feed = remember { BrowseState(scope) }
     val search = remember { BrowseState(scope) }
@@ -151,6 +148,7 @@ fun AppRoot(
             } else {
                 container.extractor.feedForCategory(picked)
             }
+            items.firstOrNull()?.let { hero -> container.extractor.prefetchStream(hero.url) }
             Results(items)
         }
     }
@@ -216,6 +214,7 @@ fun AppRoot(
     }
 
     LaunchedEffect(Unit) {
+        container.playback.warmUp()
         container.repo.awaitReady()
         loadFeed(feedCategory)
         if (submitted.isNotEmpty()) runSearch()
@@ -337,10 +336,6 @@ fun AppRoot(
                                 onQueue = ::queue,
                                 onMore = { actionVideo = it },
                                 onToggleSubscription = ::toggleSubscription,
-                                onExportSubscriptions = { exportOpml.launch("lowstream-subscriptions.opml") },
-                                onImportSubscriptions = {
-                                    importOpml.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "application/octet-stream", "*/*"))
-                                },
                                 onHistoryCleared = {
                                     if (feedCategory == FeedCategories.first()) loadFeed(feedCategory)
                                 },

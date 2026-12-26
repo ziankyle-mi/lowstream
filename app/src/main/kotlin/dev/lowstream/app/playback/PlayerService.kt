@@ -13,6 +13,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -52,18 +53,34 @@ class PlayerService : MediaSessionService() {
         // Empty preferred language stops ExoPlayer from picking a dubbed audio track
         // based on the device locale; applyStream pins the video's original language when known.
         trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredAudioLanguage(""))
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 600,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            )
+            .setBackBuffer(5_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+            .setAllowCrossProtocolRedirects(true)
+        sourceFactory = DefaultDataSource.Factory(this, httpFactory)
+
         player = ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(OkHttpDownloader.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-        sourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -101,6 +118,11 @@ class PlayerService : MediaSessionService() {
                     val audioUrl = args.getString(KEY_AUDIO_URL).orEmpty()
                     if (!isAllowedStreamUrl(videoUrl) || !isAllowedStreamUrl(audioUrl)) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
+                    args.getString(KEY_AUDIO_LANGUAGE)?.let { language ->
+                        trackSelector.setParameters(
+                            trackSelector.buildUponParameters().setPreferredAudioLanguage(language),
+                        )
                     }
                     val startMs = args.getLong(KEY_START_MS, 0L)
                     val title = args.getString(KEY_TITLE).orEmpty()

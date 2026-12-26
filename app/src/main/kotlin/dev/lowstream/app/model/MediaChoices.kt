@@ -64,8 +64,17 @@ fun StreamDetails.playableVideos(preferVideoOnly: Boolean = false): List<StreamO
     videoOptions.filter { !it.isVideoOnly || audioOptions.isNotEmpty() }
         .sortedWith(
             compareByDescending<StreamOption> { it.height }
-                .thenBy { if (preferVideoOnly) !it.isVideoOnly else it.isVideoOnly },
+                .thenBy { if (preferVideoOnly) !it.isVideoOnly else it.isVideoOnly }
+                .thenByDescending { hardwareCodecRank(it.codec) },
         )
+
+private fun hardwareCodecRank(codec: String): Int = when {
+    codec.startsWith("avc1", ignoreCase = true) -> 3
+    codec.startsWith("vp9", ignoreCase = true) || codec.startsWith("vp09", ignoreCase = true) -> 2
+    codec.isBlank() -> 1
+    isAv1Codec(codec) -> 0
+    else -> 1
+}
 
 fun List<StreamOption>.atQuality(quality: String): StreamOption? {
     val limit = quality.substringBefore('p').toIntOrNull() ?: 1080

@@ -3,6 +3,7 @@ package dev.lowstream.app.data.extractor
 import dev.lowstream.app.model.AudioOption
 import dev.lowstream.app.model.ChannelItem
 import dev.lowstream.app.model.Chapter
+import dev.lowstream.app.model.CommentItem
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.PlaylistSummary
 import dev.lowstream.app.model.SearchFilter
@@ -13,12 +14,17 @@ import dev.lowstream.app.model.TasteProfile
 import dev.lowstream.app.model.VideoItem
 import dev.lowstream.app.model.audioTracks
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.NewPipe
@@ -28,6 +34,8 @@ import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.comments.CommentsInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
@@ -51,8 +59,29 @@ data class Results(
     )
 }
 
+data class CommentsPage(
+    val items: List<CommentItem> = emptyList(),
+    val totalCount: Long = -1L,
+    val disabled: Boolean = false,
+    val next: (suspend () -> CommentsPage)? = null,
+    val replyLoaders: Map<String, suspend () -> CommentsPage> = emptyMap(),
+) {
+    fun append(page: CommentsPage) = CommentsPage(
+        items = (items + page.items).distinctBy { it.id },
+        totalCount = if (totalCount >= 0L) totalCount else page.totalCount,
+        disabled = disabled || page.disabled,
+        next = page.next,
+        replyLoaders = replyLoaders + page.replyLoaders,
+    )
+}
+
 class YouTubeExtractor(downloader: OkHttpDownloader) {
     private val initialized = AtomicBoolean(false)
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+
+    private data class CachedStream(val details: StreamDetails, val cachedAtMs: Long)
+    private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val inFlightStreams = ConcurrentHashMap<String, CompletableDeferred<StreamDetails>>()
 
     init {
         if (initialized.compareAndSet(false, true)) {
@@ -61,6 +90,23 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
     }
 
     private val service get() = ServiceList.YouTube
+
+    fun invalidateStreamCache(url: String) {
+        val key = Formatters.videoIdFromUrl(url)
+        streamCache.remove(key)
+    }
+
+    /** Warms stream metadata in the background so tapping a video starts playback immediately. */
+    fun prefetchStream(url: String) {
+        if (url.isBlank()) return
+        val key = Formatters.videoIdFromUrl(url)
+        val existing = streamCache[key]
+        if (existing != null && System.currentTimeMillis() - existing.cachedAtMs < STREAM_CACHE_TTL_MS) return
+        if (inFlightStreams.containsKey(key)) return
+        prefetchScope.launch {
+            runCatching { getStreamDetails(url) }
+        }
+    }
 
     suspend fun search(query: String, filter: SearchFilter, page: Page? = null): Results =
         withContext(Dispatchers.IO) {
@@ -176,7 +222,48 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
     private suspend fun searchVideosOnly(query: String): List<VideoItem> =
         search(query, SearchFilter.VIDEOS).videos
 
-    suspend fun getStreamDetails(url: String): StreamDetails = withContext(Dispatchers.IO) {
+    suspend fun getStreamDetails(url: String, forceRefresh: Boolean = false): StreamDetails =
+        withContext(Dispatchers.IO) {
+            val cacheKey = Formatters.videoIdFromUrl(url)
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                streamCache[cacheKey]?.let { entry ->
+                    if (now - entry.cachedAtMs < STREAM_CACHE_TTL_MS) {
+                        return@withContext entry.details
+                    }
+                    streamCache.remove(cacheKey)
+                }
+                inFlightStreams[cacheKey]?.let { existing ->
+                    return@withContext existing.await()
+                }
+            } else {
+                streamCache.remove(cacheKey)
+            }
+
+            val deferred = CompletableDeferred<StreamDetails>()
+            val raced = inFlightStreams.putIfAbsent(cacheKey, deferred)
+            if (raced != null && !forceRefresh) {
+                return@withContext raced.await()
+            }
+
+            try {
+                val details = extractStreamDetailsNow(url)
+                if (streamCache.size >= MAX_STREAM_CACHE_ENTRIES) {
+                    val oldestKey = streamCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                    if (oldestKey != null) streamCache.remove(oldestKey)
+                }
+                streamCache[cacheKey] = CachedStream(details, System.currentTimeMillis())
+                deferred.complete(details)
+                details
+            } catch (e: Throwable) {
+                deferred.completeExceptionally(e)
+                throw e
+            } finally {
+                inFlightStreams.remove(cacheKey, deferred)
+            }
+        }
+
+    private fun extractStreamDetailsNow(url: String): StreamDetails {
         val info = StreamInfo.getInfo(service, url)
         val thumb = info.thumbnails.bestUrl()
         val avatar = info.uploaderAvatars.bestUrl()
@@ -258,7 +345,7 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             android.text.Html.fromHtml(rawDesc, android.text.Html.FROM_HTML_MODE_COMPACT).toString().trim()
         }.getOrDefault(rawDesc)
 
-        StreamDetails(
+        return StreamDetails(
             video = video,
             description = cleanDesc,
             subscriberCount = info.uploaderSubscriberCount,
@@ -271,8 +358,75 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
         )
     }
 
-    suspend fun channelId(url: String): String = withContext(Dispatchers.IO) {
-        ChannelInfo.getInfo(service, url).id
+    suspend fun getComments(videoUrl: String, channelUrl: String = "", page: Page? = null): CommentsPage =
+        withContext(Dispatchers.IO) {
+            if (page == null) {
+                val info = CommentsInfo.getInfo(service, videoUrl)
+                if (info.isCommentsDisabled) {
+                    return@withContext CommentsPage(disabled = true, totalCount = 0L)
+                }
+                val rawItems = info.relatedItems.orEmpty().filterIsInstance<CommentsInfoItem>()
+                buildCommentsPage(videoUrl, channelUrl, rawItems, info.commentsCount.toLong(), info.nextPage)
+            } else {
+                val more = CommentsInfo.getMoreItems(service, videoUrl, page)
+                val rawItems = more.items.orEmpty().filterIsInstance<CommentsInfoItem>()
+                buildCommentsPage(videoUrl, channelUrl, rawItems, -1L, more.nextPage)
+            }
+        }
+
+    private suspend fun getCommentReplies(videoUrl: String, channelUrl: String, repliesPage: Page): CommentsPage =
+        withContext(Dispatchers.IO) {
+            val more = CommentsInfo.getMoreItems(service, videoUrl, repliesPage)
+            val rawItems = more.items.orEmpty().filterIsInstance<CommentsInfoItem>()
+            buildCommentsPage(videoUrl, channelUrl, rawItems, -1L, more.nextPage)
+        }
+
+    private fun buildCommentsPage(
+        videoUrl: String,
+        channelUrl: String,
+        rawItems: List<CommentsInfoItem>,
+        totalCount: Long,
+        nextPage: Page?,
+    ): CommentsPage {
+        val loaders = LinkedHashMap<String, suspend () -> CommentsPage>()
+        val items = rawItems.mapIndexed { idx, item ->
+            val id = item.commentId?.takeIf { it.isNotBlank() }
+                ?: "${item.uploaderName.orEmpty()}_${item.textualUploadDate.orEmpty()}_$idx"
+            val repliesPage = item.replies
+            val hasReplies = Page.isValid(repliesPage) && item.replyCount > 0
+            if (hasReplies && repliesPage != null) {
+                loaders[id] = { getCommentReplies(videoUrl, channelUrl, repliesPage) }
+            }
+            val rawText = item.commentText?.content.orEmpty()
+            val cleanText = runCatching {
+                android.text.Html.fromHtml(rawText, android.text.Html.FROM_HTML_MODE_COMPACT)
+                    .toString()
+                    .trim()
+            }.getOrDefault(rawText.trim())
+            val authorUrl = item.uploaderUrl.orEmpty()
+            CommentItem(
+                id = id,
+                author = item.uploaderName.orEmpty().ifBlank { "Anonymous" },
+                authorUrl = authorUrl,
+                authorAvatarUrl = item.uploaderAvatars.bestUrl(),
+                text = cleanText,
+                publishedText = item.textualUploadDate.orEmpty(),
+                likeCount = item.likeCount.toLong(),
+                isPinned = item.isPinned,
+                isHearted = item.isHeartedByUploader,
+                isUploader = channelUrl.isNotBlank() && authorUrl.equals(channelUrl, ignoreCase = true),
+                replyCount = item.replyCount.coerceAtLeast(0),
+                hasReplies = hasReplies,
+            )
+        }.distinctBy { it.id }
+
+        return CommentsPage(
+            items = items,
+            totalCount = totalCount,
+            disabled = false,
+            next = if (Page.isValid(nextPage)) suspend { getComments(videoUrl, channelUrl, nextPage) } else null,
+            replyLoaders = loaders,
+        )
     }
 
     suspend fun getChannelDetails(channelUrl: String): Triple<ChannelItem, Results, List<PlaylistSummary>> =
@@ -380,5 +534,10 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
         if (this.isNullOrEmpty()) return ""
         return sortedWith(compareByDescending<Image> { it.width }.thenByDescending { it.height })
             .firstOrNull { !it.url.isNullOrBlank() }?.url.orEmpty()
+    }
+
+    companion object {
+        private const val STREAM_CACHE_TTL_MS = 45L * 60L * 1000L
+        private const val MAX_STREAM_CACHE_ENTRIES = 24
     }
 }

@@ -2,7 +2,6 @@ package dev.lowstream.app.model
 
 import java.time.LocalDate
 import java.time.ZoneId
-import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -78,20 +77,5 @@ class MediaChoicesTest {
         assertEquals("Past week", video.copy(uploadedTimestamp = midnight - 1).uploadGroup(today, zone))
         assertEquals("Earlier", video.copy(uploadedTimestamp = midnight - 8 * 86_400_000L).uploadGroup(today, zone))
         assertEquals("Earlier", video.uploadGroup(today, zone))
-    }
-
-    @Test fun opmlContainsEscapedTitleAndRealFeed() {
-        val id = "UC" + "x".repeat(22)
-        val channel = ChannelItem("local", "https://www.youtube.com/channel/$id", "Art & \"Music\" <live>")
-        val xml = subscriptionsOpml(listOf(channel))
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.byteInputStream())
-        val outline = doc.getElementsByTagName("outline").item(0).attributes
-        assertEquals(channel.name, outline.getNamedItem("title").nodeValue)
-        assertEquals("https://www.youtube.com/feeds/videos.xml?channel_id=$id", outline.getNamedItem("xmlUrl").nodeValue)
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectsUnresolvedHandlesInFeedUrls() {
-        subscriptionsOpml(listOf(ChannelItem("local", "https://www.youtube.com/@name", "name")))
     }
 }
