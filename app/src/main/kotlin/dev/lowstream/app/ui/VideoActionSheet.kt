@@ -34,10 +34,12 @@ fun VideoActionSheet(
     video: VideoItem,
     inQueue: Boolean,
     inWatchLater: Boolean,
+    isFollowing: Boolean = false,
     onAddToQueue: () -> Unit,
     onToggleWatchLater: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onNotInterested: () -> Unit,
+    onToggleFollow: (ChannelItem) -> Unit = {},
     onOpenChannel: (ChannelItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -128,20 +130,28 @@ fun VideoActionSheet(
                 },
             )
             if (video.channelUrl.isNotBlank()) {
+                val creator = ChannelItem(
+                    id = video.channelUrl.hashCode().toUInt().toString(16),
+                    url = video.channelUrl,
+                    name = video.channelName,
+                    avatarUrl = video.channelAvatarUrl,
+                )
+                NavRow(
+                    title = if (isFollowing) "Following ${video.channelName}" else "Follow ${video.channelName}",
+                    subtitle = if (isFollowing) "Tap to unfollow" else "See their videos & similar picks in your feed",
+                    showChevron = false,
+                    onClick = {
+                        onDismiss()
+                        onToggleFollow(creator)
+                    },
+                )
                 NavRow(
                     title = "Open channel",
                     subtitle = video.channelName.takeIf { it.isNotBlank() },
                     showChevron = true,
                     onClick = {
                         onDismiss()
-                        onOpenChannel(
-                            ChannelItem(
-                                id = video.channelUrl.hashCode().toUInt().toString(16),
-                                url = video.channelUrl,
-                                name = video.channelName,
-                                avatarUrl = video.channelAvatarUrl,
-                            ),
-                        )
+                        onOpenChannel(creator)
                     },
                 )
             }

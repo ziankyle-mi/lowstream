@@ -94,6 +94,7 @@ class PlaybackController(
     private val repo: LocalRepository,
     private val prefs: PrefsStore,
     private val isOnlineProvider: () -> Boolean = { true },
+    private val isMeteredProvider: () -> Boolean = { false },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
@@ -335,9 +336,10 @@ class PlaybackController(
                         queue = updatedQueue,
                     )
                     applyStream(mc, details, targetQuality, targetAudioOnly, startMs, resume, null)
-                    // Prefetch the next video in Up Next so transitions are near-instant.
+                    // Prefetch the next 2 videos in Up Next so transitions & related taps are near-instant.
                     val curIdx = updatedQueue.indexOfFirst { it.id == details.video.id }
                     updatedQueue.getOrNull(curIdx + 1)?.let { next -> extractor.prefetchStream(next.url) }
+                    updatedQueue.getOrNull(curIdx + 2)?.let { next2 -> extractor.prefetchStream(next2.url) }
                     if (prefs.state.value.sponsorBlockEnabled) {
                         launch {
                             val segments = sponsorBlock.fetchSegments(details.video.id)
@@ -368,7 +370,7 @@ class PlaybackController(
     ) {
         val tracks = details.audioOptions.audioTracks()
         val selectedTrack = audioTrack ?: tracks.firstOrNull()
-        val attempts = details.playbackAttempts(quality, audioOnly, audioTrack)
+        val attempts = details.playbackAttempts(quality, audioOnly, audioTrack, isMeteredProvider())
         check(attempts.isNotEmpty()) { "No playable streams available" }
 
         activeAttempts = attempts

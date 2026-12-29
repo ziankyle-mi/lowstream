@@ -23,11 +23,11 @@ UI copy uses Inter (400 / 600 / 700, tight `-0.03em` display tracking) and times
 
 ## Screens & Features
 
-1. **Feed:** Top (on-device taste-tuned feed with **Not interested** hiding + negative keyword/channel signals), Podcasts, Essays, Coding, Music, Gaming, Tech, Science, and Film tabs, pull-to-refresh, continue watching strip, offline banner, and row overflow (`⋮`) + long-press actions.
-2. **Search:** Quiet hairline search bar, quick topic links, Videos / Channels / Long-form filters, paginated results.
-3. **Subscriptions:** Channel avatar strip and uploads grouped by local date.
-4. **Channel:** `Videos`, `Playlists`, and `About` tabs.
-5. **Player:** 16:9 Media3 surface, fast-start buffering (600ms initial buffer, hardware `avc1` priority, hero/Up Next stream prefetching), double-tap ±10s seek, vertical swipe-down-to-collapse with haptics, chapter-notched seek bar, quick speed / captions / quality / audio controls, HD offline download, Save sheet, **Comments & threaded replies**, Chapters, expandable Description, **Up Next / Related** videos, immersive landscape fullscreen, and Picture-in-Picture.
+1. **Feed:** Top (confidence-scaled on-device taste feed with diversity protection, followed-creator & related-creator blending, and **Not interested** hiding + negative signals), **Following** (inline local creator avatar filter strip & uploads grouped by date — no account required), Podcasts, Essays, Coding, Music, Gaming, Tech, Science, and Film tabs, pull-to-refresh, continue watching strip, offline banner, and row overflow (`⋮`) + long-press actions (including one-tap Follow creator).
+2. **Search:** Quiet hairline search bar, quick topic links, Videos / Channels (with inline Follow) / Long-form filters, paginated results.
+3. **Following:** Full-screen creator avatar strip and uploads grouped by local date.
+4. **Channel:** `Videos`, `Playlists`, and `About` tabs with local Follow toggle.
+5. **Player:** 16:9 Media3 surface, low-latency streaming (HTTP/2 `OkHttpDataSource`, anti-throttling chunked `googlevideo.com` range loading, 100 MB LRU disk cache, 400ms initial buffer, 15s RAM back-buffer, `CLOSEST_SYNC` instant seeks, hardware `avc1` priority, Auto adaptive quality, multi-item stream prefetching, and isolated seek-bar ticks for jank-free scrolling), double-tap ±10s seek, vertical swipe-down-to-collapse with haptics, chapter-notched seek bar, quick speed / captions / quality / audio controls, HD offline download, Save sheet, **Comments & threaded replies**, Chapters, expandable Description, **Up Next / Related** videos, immersive landscape fullscreen, and Picture-in-Picture.
 6. **Playback settings:** Tabbed speed (`0.5×`–`2.0×`), resolution, original and dubbed audio tracks, TTML/WebVTT captions, background audio, and SponsorBlock toggle.
 7. **Audio player:** Full-color artwork, 10s skip, timestamp bookmarking, swipe-down-to-collapse, Up Next peek.
 8. **Up Next queue:** Reorder, remove, and remaining time readout.

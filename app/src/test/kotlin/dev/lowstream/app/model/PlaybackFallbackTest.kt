@@ -145,4 +145,17 @@ class PlaybackFallbackTest {
         assertEquals("https://cdn/vp9.webm", ordered[1].url)
         assertEquals("https://cdn/av1.mp4", ordered[2].url)
     }
+
+    @Test fun autoQualityPrefersAdaptiveHlsAndDropsTo720pOnMeteredWithoutHls() {
+        val hd720 = StreamOption("720p", 720, "https://cdn/v720.mp4", true, "video/mp4", codec = "avc1.64001F")
+        val withHls = details.copy(videoOptions = listOf(hdVideoOnly, hd720, muxed360))
+        val autoAttempts = withHls.playbackAttempts(quality = "Auto", audioOnly = false)
+        assertTrue("Expected adaptive HLS first in Auto mode", autoAttempts[0] is StreamAttempt.Hls)
+
+        val noHls = withHls.copy(hlsUrl = null)
+        val meteredAttempts = noHls.playbackAttempts(quality = "Auto", audioOnly = false, isMetered = true)
+        val unmeteredAttempts = noHls.playbackAttempts(quality = "Auto", audioOnly = false, isMetered = false)
+        assertEquals("720p", (meteredAttempts[0] as StreamAttempt.Merged).video.label)
+        assertEquals("1080p", (unmeteredAttempts[0] as StreamAttempt.Merged).video.label)
+    }
 }

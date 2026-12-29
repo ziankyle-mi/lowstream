@@ -93,7 +93,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState()),
         ) {
             SectionLabel("Preferred quality")
-            val qualities = (listOf("360p", "480p", "720p", "1080p", "1440p") + prefs.defaultQuality).distinct()
+            val qualities = (listOf("Auto", "360p", "480p", "720p", "1080p", "1440p") + prefs.defaultQuality).distinct()
             ChipRow(qualities, prefs.defaultQuality, onSelectQuality, showDivider = false)
             ToggleSettingRow(
                 title = "Background audio",

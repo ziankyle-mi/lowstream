@@ -129,7 +129,7 @@ fun ChannelScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (isSubscribed) "Subscribed" else "Subscribe",
+                    text = if (isSubscribed) "Following" else "Follow",
                     color = if (isSubscribed) colors.muted else colors.ink,
                     fontFamily = InterFontFamily,
                     fontSize = 14.sp,

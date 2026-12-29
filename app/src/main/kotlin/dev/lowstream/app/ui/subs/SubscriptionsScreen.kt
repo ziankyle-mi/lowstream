@@ -67,7 +67,7 @@ fun SubscriptionsScreen(
             val pages = batch.map { channel ->
                 async {
                     try {
-                        extractor.getChannelLatestVideos(channel.url)
+                        extractor.getChannelLatestVideos(channel.url, forceRefresh = revision > 0)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -89,7 +89,7 @@ fun SubscriptionsScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(colors.surface)) {
         TopBar(
-            title = "Subscriptions",
+            title = "Following",
             isSubScreen = true,
             onBack = onBack,
             actions = {
@@ -101,8 +101,8 @@ fun SubscriptionsScreen(
 
         if (channels.isEmpty()) {
             EmptyState(
-                title = "No subscriptions yet",
-                subtitle = "Tap Subscribe on a channel to see new uploads here.",
+                title = "No followed creators yet",
+                subtitle = "Follow any creator from a video, search, or channel — no account needed.",
             )
             return@Column
         }

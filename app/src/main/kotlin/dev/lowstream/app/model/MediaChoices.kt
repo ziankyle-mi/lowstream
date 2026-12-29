@@ -76,20 +76,26 @@ private fun hardwareCodecRank(codec: String): Int = when {
     else -> 1
 }
 
-fun List<StreamOption>.atQuality(quality: String): StreamOption? {
-    val limit = quality.substringBefore('p').toIntOrNull() ?: 1080
+fun List<StreamOption>.atQuality(quality: String, isMetered: Boolean = false): StreamOption? {
+    val limit = if (quality.equals("Auto", ignoreCase = true)) {
+        if (isMetered) 720 else 1080
+    } else {
+        quality.substringBefore('p').toIntOrNull() ?: 1080
+    }
     return firstOrNull { it.height <= limit } ?: minByOrNull { it.height }
 }
 
 /**
  * Builds an ordered fallback chain for playback resilience:
- * - Video mode: Primary (Merged or Progressive) -> HLS (with original/selected audio lang pinned) -> Best muxed
+ * - Video mode ("Auto"): Adaptive HLS (when available) -> hardware-preferred Merged/Progressive -> Best muxed
+ * - Video mode (explicit quality): Primary (Merged or Progressive) -> HLS -> Best muxed
  * - Audio mode: Selected track -> alternate container/bitrate of same track -> HLS -> Best muxed
  */
 fun StreamDetails.playbackAttempts(
     quality: String,
     audioOnly: Boolean,
     requestedAudio: AudioOption? = null,
+    isMetered: Boolean = false,
 ): List<StreamAttempt> {
     val tracks = audioOptions.audioTracks()
     val audio = requestedAudio ?: tracks.firstOrNull()
@@ -118,8 +124,15 @@ fun StreamDetails.playbackAttempts(
         return attempts
     }
 
+    val isAuto = quality.equals("Auto", ignoreCase = true)
+    if (isAuto && requestedAudio == null) {
+        hlsUrl?.takeIf { it.isNotBlank() }?.let { hls ->
+            addIfNew(hls, StreamAttempt.Hls(hls, preferredLang))
+        }
+    }
+
     val needCustomAudio = audio != null && (requestedAudio != null || tracks.size > 1)
-    val primary = playableVideos(preferVideoOnly = needCustomAudio).atQuality(quality)
+    val primary = playableVideos(preferVideoOnly = needCustomAudio).atQuality(quality, isMetered)
     if (primary != null) {
         if (primary.isVideoOnly && audio != null) {
             addIfNew(primary.url, StreamAttempt.Merged(primary, audio))
@@ -137,7 +150,7 @@ fun StreamDetails.playbackAttempts(
     val bestMuxed = videoOptions
         .filter { !it.isVideoOnly }
         .sortedByDescending { it.height }
-        .atQuality(quality)
+        .atQuality(quality, isMetered)
         ?: videoOptions.filter { !it.isVideoOnly }.maxByOrNull { it.height }
     if (bestMuxed != null) {
         addIfNew(bestMuxed.url, StreamAttempt.Progressive(bestMuxed))

@@ -12,9 +12,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -29,6 +31,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import dev.lowstream.app.MainActivity
 import dev.lowstream.app.R
 import dev.lowstream.app.data.extractor.OkHttpDownloader
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
 
 @OptIn(UnstableApi::class)
 class PlayerService : MediaSessionService() {
@@ -56,21 +61,32 @@ class PlayerService : MediaSessionService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 600,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 400,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000,
             )
-            .setBackBuffer(5_000, true)
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val httpFactory = DefaultHttpDataSource.Factory()
+        val streamingClient = OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        val httpFactory = OkHttpDataSource.Factory(streamingClient)
             .setUserAgent(OkHttpDownloader.USER_AGENT)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
-            .setAllowCrossProtocolRedirects(true)
-        sourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val chunkedFactory = ChunkedRangeDataSource.Factory(httpFactory)
+        val cachedHttpFactory = CacheDataSource.Factory()
+            .setCache(MediaCache.get(this))
+            .setUpstreamDataSourceFactory(chunkedFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        sourceFactory = DefaultDataSource.Factory(this, cachedHttpFactory)
 
         player = ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
@@ -81,6 +97,7 @@ class PlayerService : MediaSessionService() {
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
 
         val openAppIntent = PendingIntent.getActivity(
             this,

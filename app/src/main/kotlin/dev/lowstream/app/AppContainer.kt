@@ -28,7 +28,7 @@ class AppContainer(val appContext: Context) {
     val downloader = OkHttpDownloader()
     val extractor = YouTubeExtractor(downloader)
     val sponsorBlock = SponsorBlockClient(downloader.client)
-    val playback = PlaybackController(appContext, extractor, sponsorBlock, repo, prefs, ::isOnline)
+    val playback = PlaybackController(appContext, extractor, sponsorBlock, repo, prefs, ::isOnline, ::isMetered)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadsLock = Mutex()
@@ -63,5 +63,10 @@ class AppContainer(val appContext: Context) {
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    fun isMetered(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        return cm.isActiveNetworkMetered
     }
 }

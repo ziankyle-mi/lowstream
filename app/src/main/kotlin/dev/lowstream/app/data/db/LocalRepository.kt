@@ -11,6 +11,7 @@ import dev.lowstream.app.model.DownloadItem
 import dev.lowstream.app.model.DownloadStatus
 import dev.lowstream.app.model.LocalPlaylist
 import dev.lowstream.app.model.VideoItem
+import dev.lowstream.app.playback.MediaCache
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -312,7 +313,10 @@ class LocalRepository(private val context: Context) {
     fun cacheSizeBytes(): Long = directorySize(context.cacheDir)
 
     suspend fun clearCache() = withContext(io) {
-        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        MediaCache.clearAll(context)
+        context.cacheDir.listFiles()?.forEach { file ->
+            if (file.name != MediaCache.DIR_NAME) file.deleteRecursively()
+        }
     }
 
     suspend fun clearHistory() = withContext(io) {

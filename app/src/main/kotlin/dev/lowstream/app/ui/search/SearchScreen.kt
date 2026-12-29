@@ -25,9 +25,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +67,7 @@ fun SearchScreen(
     query: String,
     filter: SearchFilter,
     state: BrowseState,
+    followedUrls: Set<String> = emptySet(),
     onQueue: (VideoItem) -> Unit,
     onMore: (VideoItem) -> Unit,
     hasSearched: Boolean,
@@ -71,6 +76,7 @@ fun SearchScreen(
     onSubmitSearch: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onChannelClick: (ChannelItem) -> Unit,
+    onToggleFollow: (ChannelItem) -> Unit = {},
 ) {
     val colors = LowstreamThemeTokens.colors
     val videos = state.results.videos
@@ -207,10 +213,15 @@ fun SearchScreen(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(channels, key = { it.url }, contentType = { "channel" }) { ch ->
-                            ChannelRow(channel = ch, onClick = {
-                                keyboard?.hide()
-                                onChannelClick(ch)
-                            })
+                            ChannelRow(
+                                channel = ch,
+                                isFollowing = ch.url in followedUrls,
+                                onToggleFollow = { onToggleFollow(ch) },
+                                onClick = {
+                                    keyboard?.hide()
+                                    onChannelClick(ch)
+                                },
+                            )
                         }
                         item(key = "more_channels", contentType = "more") { MoreResults(state) }
                     }
@@ -246,8 +257,14 @@ fun SearchScreen(
 }
 
 @Composable
-private fun ChannelRow(channel: ChannelItem, onClick: () -> Unit) {
+private fun ChannelRow(
+    channel: ChannelItem,
+    isFollowing: Boolean,
+    onToggleFollow: () -> Unit,
+    onClick: () -> Unit,
+) {
     val colors = LowstreamThemeTokens.colors
+    val haptics = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -256,7 +273,7 @@ private fun ChannelRow(channel: ChannelItem, onClick: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 16.dp),
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -277,6 +294,31 @@ private fun ChannelRow(channel: ChannelItem, onClick: () -> Unit) {
                 if (meta.isNotBlank()) {
                     Text(meta, color = colors.muted, fontFamily = InterFontFamily, fontSize = 13.sp)
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .sizeIn(minHeight = 48.dp)
+                    .tactileClickable(role = Role.Button, scale = 0.96f) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFollow()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isFollowing) "Following" else "Follow",
+                    color = if (isFollowing) colors.muted else colors.ink,
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isFollowing) FontWeight.Normal else FontWeight.SemiBold,
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .drawBehind {
+                            if (!isFollowing) {
+                                val y = size.height + 4.dp.toPx()
+                                drawLine(colors.ink, Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx())
+                            }
+                        },
+                )
             }
         }
         HairlineRule(modifier = Modifier.padding(horizontal = 22.dp))

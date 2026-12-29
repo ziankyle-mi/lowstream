@@ -77,11 +77,16 @@ data class CommentsPage(
 
 class YouTubeExtractor(downloader: OkHttpDownloader) {
     private val initialized = AtomicBoolean(false)
-    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(3))
 
     private data class CachedStream(val details: StreamDetails, val cachedAtMs: Long)
+    private data class CachedUploads(val videos: List<VideoItem>, val cachedAtMs: Long)
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
     private val inFlightStreams = ConcurrentHashMap<String, CompletableDeferred<StreamDetails>>()
+    private val channelUploadsCache = ConcurrentHashMap<String, CachedUploads>()
+    private val relatedByChannel = ConcurrentHashMap<String, List<VideoItem>>()
+    private val relatedByVideo = ConcurrentHashMap<String, List<VideoItem>>()
+    private var discoveryRotateIdx = 0
 
     init {
         if (initialized.compareAndSet(false, true)) {
@@ -152,11 +157,51 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                 next = if (Page.isValid(next)) suspend { channelVideos(tab, next) } else null)
         }
 
+    suspend fun followingFeed(
+        channels: List<ChannelItem>,
+        forceRefresh: Boolean = false,
+        perChannelLimit: Int = 8,
+    ): List<VideoItem> = withContext(Dispatchers.IO) {
+        if (channels.isEmpty()) return@withContext emptyList()
+        val collected = mutableListOf<VideoItem>()
+        for (batch in channels.chunked(4)) {
+            val pages = coroutineScope {
+                batch.map { ch ->
+                    async {
+                        try {
+                            getChannelLatestVideos(ch.url, limit = perChannelLimit, forceRefresh = forceRefresh)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                }.awaitAll()
+            }
+            collected += pages.flatten()
+        }
+        collected
+            .distinctBy { it.id }
+            .sortedByDescending { it.uploadedTimestamp }
+    }
+
     suspend fun recommendedFeed(profile: TasteProfile): List<VideoItem> = withContext(Dispatchers.IO) {
         val queries = profile.recommendationQueries(maxQueries = 3)
-        if (queries.isEmpty()) return@withContext feedForCategory("Top")
+        if (!profile.isPersonalized || (queries.isEmpty() && profile.followedChannels.isEmpty())) {
+            return@withContext feedForCategory("Top")
+        }
 
-        val buckets = coroutineScope {
+        // Gather cached real YouTube related videos from followed creators & recently watched videos (0ms cost).
+        val cachedRelated = buildList {
+            for (ch in profile.followedChannels.take(4)) {
+                if (ch.url.isNotBlank()) addAll(relatedByChannel[ch.url.lowercase(Locale.US)].orEmpty())
+            }
+            for (vidId in profile.watchedIds.take(6)) {
+                addAll(relatedByVideo[vidId].orEmpty())
+            }
+        }.distinctBy { it.id }
+
+        val (personalBuckets, discoveryBucket) = coroutineScope {
             val queryJobs = queries.map { rq ->
                 async {
                     try {
@@ -168,28 +213,91 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     }
                 }
             }
-            val topChannel = profile.channels.firstOrNull { it.url.isNotBlank() }
-            val channelJob = topChannel?.let { ch ->
+
+            // Pull fresh uploads from up to 4 followed creators (or top watched channel if none followed).
+            val targetChannels = profile.followedChannels
+                .filter { it.url.isNotBlank() }
+                .take(4)
+                .ifEmpty { profile.channels.filter { it.url.isNotBlank() }.take(1) }
+
+            val channelJobs = targetChannels.mapIndexed { idx, ch ->
+                val weight = if (ch.isFollowed) {
+                    (0.36 - idx * 0.05).coerceAtLeast(0.18)
+                } else {
+                    0.22
+                }
                 async {
                     try {
-                        0.28 to getChannelLatestVideos(ch.url, limit = 8)
+                        weight to getChannelLatestVideos(ch.url, limit = 5)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        0.28 to emptyList()
+                        weight to emptyList()
                     }
                 }
             }
-            queryJobs.awaitAll() + listOfNotNull(channelJob?.await())
+
+            // Always fetch a diverse discovery bucket (general Top + a rotating non-overlapping category)
+            // so new users and returning users alike never fall into a 1-topic bubble.
+            val topDiscoveryJob = async {
+                runCatching { feedForCategory("Top") }.getOrDefault(emptyList())
+            }
+            val diverseCategory = pickDiverseCategory(profile)
+            val diverseCategoryJob = async {
+                runCatching { feedForCategory(diverseCategory) }.getOrDefault(emptyList())
+            }
+
+            val buckets = mutableListOf<Pair<Double, List<VideoItem>>>()
+            buckets += queryJobs.awaitAll()
+            buckets += channelJobs.awaitAll()
+            if (cachedRelated.isNotEmpty()) {
+                val relatedWeight = if (profile.followedChannels.isNotEmpty()) 0.40 else 0.28
+                buckets += relatedWeight to cachedRelated
+            }
+
+            val topItems = topDiscoveryJob.await()
+            val catItems = diverseCategoryJob.await()
+            // Interleave Top + diverse category so discovery feels varied and fresh.
+            val mergedDiscovery = interleave(topItems, catItems)
+            buckets to mergedDiscovery
         }
 
-        val ranked = profile.rankRecommendations(buckets, limit = 24)
-        if (ranked.size >= 6) ranked
+        val ranked = profile.rankRecommendations(
+            buckets = personalBuckets,
+            limit = 24,
+            discoveryBucket = discoveryBucket,
+        )
+        if (ranked.size >= 8) ranked
         else {
-            val fallback = feedForCategory("Top")
+            val fallback = discoveryBucket.ifEmpty { feedForCategory("Top") }
                 .filterNot { it.id in profile.watchedIds || it.id in profile.dismissedIds }
-            (ranked + fallback).distinctBy { it.id }
+            (ranked + fallback).distinctBy { it.id }.take(24)
         }
+    }
+
+    private fun pickDiverseCategory(profile: TasteProfile): String {
+        val pool = listOf("Essays", "Tech", "Science", "Music", "Film", "Podcasts", "Coding", "Gaming")
+        val topTopicKeys = profile.topics.take(3).map { it.key.lowercase(Locale.US) }
+        val candidates = pool.filter { cat ->
+            val low = cat.lowercase(Locale.US)
+            topTopicKeys.none { it.contains(low) || (low == "gaming" && (it.contains("gta") || it.contains("game"))) }
+        }.ifEmpty { pool }
+        val picked = candidates[discoveryRotateIdx % candidates.size]
+        discoveryRotateIdx = (discoveryRotateIdx + 1) % 10_000
+        return picked
+    }
+
+    private fun interleave(a: List<VideoItem>, b: List<VideoItem>): List<VideoItem> {
+        val out = ArrayList<VideoItem>(a.size + b.size)
+        val seen = HashSet<String>()
+        val maxLen = maxOf(a.size, b.size)
+        for (i in 0 until maxLen) {
+            a.getOrNull(i)?.let { if (seen.add(it.id)) out.add(it) }
+            if (i % 2 == 0) {
+                b.getOrNull(i / 2)?.let { if (seen.add(it.id)) out.add(it) }
+            }
+        }
+        return out
     }
 
     suspend fun feedForCategory(category: String): List<VideoItem> = withContext(Dispatchers.IO) {
@@ -254,6 +362,12 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
                     if (oldestKey != null) streamCache.remove(oldestKey)
                 }
                 streamCache[cacheKey] = CachedStream(details, System.currentTimeMillis())
+                if (details.relatedVideos.isNotEmpty()) {
+                    relatedByVideo[details.video.id] = details.relatedVideos.take(12)
+                    if (details.video.channelUrl.isNotBlank()) {
+                        relatedByChannel[details.video.channelUrl.lowercase(Locale.US)] = details.relatedVideos.take(12)
+                    }
+                }
                 deferred.complete(details)
                 details
             } catch (e: Throwable) {
@@ -467,13 +581,34 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
             Triple(channel, videos, playlists)
         }
 
-    suspend fun getChannelLatestVideos(channelUrl: String, limit: Int = 6): List<VideoItem> =
+    suspend fun getChannelLatestVideos(
+        channelUrl: String,
+        limit: Int = 6,
+        forceRefresh: Boolean = false,
+    ): List<VideoItem> =
         withContext(Dispatchers.IO) {
+            val key = channelUrl.lowercase(Locale.US)
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                channelUploadsCache[key]?.let { cached ->
+                    if (now - cached.cachedAtMs < CHANNEL_UPLOADS_CACHE_TTL_MS && cached.videos.size >= limit) {
+                        return@withContext cached.videos.take(limit)
+                    }
+                }
+            }
             val info = ChannelInfo.getInfo(service, channelUrl)
             val videoTab = info.tabs.orEmpty().firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
                 ?: return@withContext emptyList()
             val tabInfo = ChannelTabInfo.getInfo(service, videoTab)
-            tabInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(limit).map { it.toVideoItem() }
+            val videos = tabInfo.relatedItems.filterIsInstance<StreamInfoItem>()
+                .take(maxOf(limit, 12))
+                .map { it.toVideoItem() }
+            if (channelUploadsCache.size >= MAX_CHANNEL_CACHE_ENTRIES) {
+                val oldestKey = channelUploadsCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                if (oldestKey != null) channelUploadsCache.remove(oldestKey)
+            }
+            channelUploadsCache[key] = CachedUploads(videos, System.currentTimeMillis())
+            videos.take(limit)
         }
 
     private fun AudioStream.toAudioOption(): AudioOption {
@@ -539,6 +674,8 @@ class YouTubeExtractor(downloader: OkHttpDownloader) {
 
     companion object {
         private const val STREAM_CACHE_TTL_MS = 45L * 60L * 1000L
-        private const val MAX_STREAM_CACHE_ENTRIES = 24
+        private const val MAX_STREAM_CACHE_ENTRIES = 32
+        private const val CHANNEL_UPLOADS_CACHE_TTL_MS = 10L * 60L * 1000L
+        private const val MAX_CHANNEL_CACHE_ENTRIES = 40
     }
 }

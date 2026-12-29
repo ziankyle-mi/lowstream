@@ -43,7 +43,6 @@ fun PlayerHost(
     val downloads by container.repo.downloads.collectAsStateWithLifecycle()
     val notInterested by container.repo.notInterested.collectAsStateWithLifecycle()
     val notInterestedIds = remember(notInterested) { notInterested.map { it.videoId }.toSet() }
-    val progress by container.playback.progress.collectAsStateWithLifecycle()
     val isSub = subs.any { it.url == active.channelUrl }
     val channel = ChannelItem(
         id = active.channelUrl.hashCode().toUInt().toString(16),
@@ -71,41 +70,47 @@ fun PlayerHost(
         }
     }
     when (if (inPip) PlayerOverlay.VIDEO else overlay) {
-        PlayerOverlay.AUDIO -> AudioPlayerScreen(
-            playback = playback,
-            progress = progress,
-            onCollapse = backToVideo,
-            canReturnToVideo = !playback.audioFile || isOnline,
-            downloadLabel = downloadLabel,
-            onDownload = ::downloadAction,
-            onRetry = {
-                container.playback.play(active, progress.positionMs, forceAudioOnly = true, forceRefresh = true)
-            },
-            onOpenQueue = { onOverlay(PlayerOverlay.QUEUE) },
-            onTogglePlay = container.playback::togglePlayPause,
-            onSeek = container.playback::seekTo,
-            onSkipBack10 = { container.playback.seekBy(-10_000L) },
-            onSkipForward10 = { container.playback.seekBy(10_000L) },
-            onPrev = container.playback::playPreviousInQueue,
-            onNext = container.playback::playNextInQueue,
-            onBookmark = {
-                scope.launch {
-                    container.repo.addBookmark(active, progress.positionMs)
-                }
-            },
-        )
-        PlayerOverlay.QUEUE -> UpNextScreen(
-            playback = playback,
-            progress = progress,
-            onClose = { onOverlay(if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO) },
-            onPlayItem = { playVideo(it, 0L, playback.audioOnly) },
-            onMoveUp = { idx -> container.playback.moveQueueItem(idx, idx - 1) },
-            onMoveDown = { idx -> container.playback.moveQueueItem(idx, idx + 1) },
-            onRemove = container.playback::removeFromQueue,
-        )
+        PlayerOverlay.AUDIO -> {
+            val progress by container.playback.progress.collectAsStateWithLifecycle()
+            AudioPlayerScreen(
+                playback = playback,
+                progress = progress,
+                onCollapse = backToVideo,
+                canReturnToVideo = !playback.audioFile || isOnline,
+                downloadLabel = downloadLabel,
+                onDownload = ::downloadAction,
+                onRetry = {
+                    container.playback.play(active, progress.positionMs, forceAudioOnly = true, forceRefresh = true)
+                },
+                onOpenQueue = { onOverlay(PlayerOverlay.QUEUE) },
+                onTogglePlay = container.playback::togglePlayPause,
+                onSeek = container.playback::seekTo,
+                onSkipBack10 = { container.playback.seekBy(-10_000L) },
+                onSkipForward10 = { container.playback.seekBy(10_000L) },
+                onPrev = container.playback::playPreviousInQueue,
+                onNext = container.playback::playNextInQueue,
+                onBookmark = {
+                    scope.launch {
+                        container.repo.addBookmark(active, progress.positionMs)
+                    }
+                },
+            )
+        }
+        PlayerOverlay.QUEUE -> {
+            val progress by container.playback.progress.collectAsStateWithLifecycle()
+            UpNextScreen(
+                playback = playback,
+                progress = progress,
+                onClose = { onOverlay(if (playback.audioOnly) PlayerOverlay.AUDIO else PlayerOverlay.VIDEO) },
+                onPlayItem = { playVideo(it, 0L, playback.audioOnly) },
+                onMoveUp = { idx -> container.playback.moveQueueItem(idx, idx - 1) },
+                onMoveDown = { idx -> container.playback.moveQueueItem(idx, idx + 1) },
+                onRemove = container.playback::removeFromQueue,
+            )
+        }
         else -> PlayerScreen(
             playback = playback,
-            progress = progress,
+            progressFlow = container.playback.progress,
             player = container.playback.mediaController,
             prefs = prefs,
             isSubscribed = isSub,
@@ -144,7 +149,8 @@ fun PlayerHost(
             onBackgroundAudioChange = container.prefs::setBackgroundAudio,
             onSponsorBlockChange = container.prefs::setSponsorBlockEnabled,
             onRetry = {
-                container.playback.play(active, progress.positionMs, forceAudioOnly = false, forceRefresh = true)
+                val pos = container.playback.progress.value.positionMs
+                container.playback.play(active, pos, forceAudioOnly = false, forceRefresh = true)
             },
             onLoadComments = { url -> container.extractor.getComments(url, active.channelUrl) },
             notInterestedIds = notInterestedIds,

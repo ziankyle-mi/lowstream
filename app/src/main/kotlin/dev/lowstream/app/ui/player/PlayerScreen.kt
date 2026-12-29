@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -72,6 +73,7 @@ import coil3.compose.AsyncImage
 import dev.lowstream.app.data.extractor.CommentsPage
 import dev.lowstream.app.model.AppPrefs
 import dev.lowstream.app.model.AudioOption
+import dev.lowstream.app.model.Chapter
 import dev.lowstream.app.model.Formatters
 import dev.lowstream.app.model.SubtitleOption
 import dev.lowstream.app.model.VideoItem
@@ -93,6 +95,9 @@ import dev.lowstream.app.ui.theme.tactileClickable
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -100,7 +105,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PlayerScreen(
     playback: PlaybackUiState,
-    progress: PlaybackProgress,
+    progressFlow: StateFlow<PlaybackProgress>,
     player: Player?,
     prefs: AppPrefs,
     isSubscribed: Boolean,
@@ -421,9 +426,8 @@ fun PlayerScreen(
                             }
                         }
                         if (isFullscreen && playback.error == null) {
-                            LowstreamSeekBar(
-                                positionMs = progress.positionMs,
-                                durationMs = progress.durationMs,
+                            PlayerSeekBarSlot(
+                                progressFlow = progressFlow,
                                 chapters = playback.chapters,
                                 onSeek = onSeek,
                                 showInlineTime = false,
@@ -439,10 +443,9 @@ fun PlayerScreen(
 
             if (isFullscreen || inPip) return@Column
 
-            // Seek bar with inline mono timestamp
-            LowstreamSeekBar(
-                positionMs = progress.positionMs,
-                durationMs = progress.durationMs,
+            // Seek bar with inline mono timestamp (isolated from PlayerScreen so 4Hz ticks never recompose the player)
+            PlayerSeekBarSlot(
+                progressFlow = progressFlow,
                 chapters = playback.chapters,
                 onSeek = onSeek,
                 showInlineTime = true,
@@ -520,7 +523,7 @@ fun PlayerScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (isSubscribed) "Subscribed" else "Subscribe",
+                                    text = if (isSubscribed) "Following" else "Follow",
                                     color = if (isSubscribed) colors.muted else colors.ink,
                                     fontFamily = InterFontFamily,
                                     fontSize = 14.sp,
@@ -645,42 +648,13 @@ fun PlayerScreen(
                         key = { idx, ch -> "ch_${ch.startMs}_$idx" },
                         contentType = { _, _ -> "chapter" },
                     ) { idx, chapter ->
-                        val isActive = idx == progress.activeChapterIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = 48.dp)
-                                .clickable(role = Role.Button) { onChapterClick(chapter.startMs) }
-                                .semantics {
-                                    stateDescription = "Chapter ${idx + 1} of ${playback.chapters.size}, ${Formatters.spokenDurationMs(chapter.startMs)}${if (isActive) ", current" else ""}"
-                                }
-                                .padding(horizontal = 22.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.dp)
-                                    .height(26.dp)
-                                    .background(if (isActive) colors.ink else Color.Transparent),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = Formatters.durationMs(chapter.startMs),
-                                color = if (isActive) colors.ink else colors.muted,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 13.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.sizeIn(minWidth = 56.dp).padding(end = 8.dp),
-                            )
-                            Text(
-                                text = chapter.title,
-                                color = colors.ink,
-                                fontFamily = InterFontFamily,
-                                fontSize = 14.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                            )
-                        }
+                        ChapterRowSlot(
+                            idx = idx,
+                            totalChapters = playback.chapters.size,
+                            chapter = chapter,
+                            progressFlow = progressFlow,
+                            onClick = { onChapterClick(chapter.startMs) },
+                        )
                     }
                     val desc = playback.details?.description.orEmpty()
                     if (desc.isNotBlank()) {
@@ -798,11 +772,13 @@ fun PlayerScreen(
     }
 
     if (showSheet && !inPip) {
+        val rawQualities = playback.details?.playableVideos()?.map { it.label }?.distinct().orEmpty()
+        val sheetQualities = if (rawQualities.isNotEmpty()) (listOf("Auto") + rawQualities).distinct() else emptyList()
         PlaybackSettingsSheet(
             initialTab = sheetTab,
             currentSpeed = playback.playbackSpeed,
             currentQuality = playback.selectedQuality,
-            qualities = playback.details?.playableVideos()?.map { it.label }?.distinct().orEmpty(),
+            qualities = sheetQualities,
             audioTracks = audioTracks,
             audioTrack = playback.audioTrack,
             onAudioTrack = onAudioTrack,
@@ -828,6 +804,82 @@ fun PlayerScreen(
             onRetry = ::loadInitialComments,
             onLoadMore = ::loadMoreComments,
             onDismiss = { showComments = false },
+        )
+    }
+}
+
+@Composable
+private fun PlayerSeekBarSlot(
+    progressFlow: StateFlow<PlaybackProgress>,
+    chapters: List<Chapter>,
+    onSeek: (Long) -> Unit,
+    showInlineTime: Boolean,
+    modifier: Modifier = Modifier,
+    inkColor: Color? = null,
+    ruleColor: Color? = null,
+    onDrag: (Boolean) -> Unit = {},
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    val colors = LowstreamThemeTokens.colors
+    LowstreamSeekBar(
+        positionMs = progress.positionMs,
+        durationMs = progress.durationMs,
+        chapters = chapters,
+        onSeek = onSeek,
+        showInlineTime = showInlineTime,
+        inkColor = inkColor ?: colors.ink,
+        ruleColor = ruleColor ?: colors.rule,
+        modifier = modifier,
+        onDrag = onDrag,
+    )
+}
+
+@Composable
+private fun ChapterRowSlot(
+    idx: Int,
+    totalChapters: Int,
+    chapter: Chapter,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onClick: () -> Unit,
+) {
+    val colors = LowstreamThemeTokens.colors
+    val isActive by remember(progressFlow, idx) {
+        progressFlow.map { it.activeChapterIndex == idx }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                stateDescription = "Chapter ${idx + 1} of $totalChapters, ${Formatters.spokenDurationMs(chapter.startMs)}${if (isActive) ", current" else ""}"
+            }
+            .padding(horizontal = 22.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(26.dp)
+                .background(if (isActive) colors.ink else Color.Transparent),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = Formatters.durationMs(chapter.startMs),
+            color = if (isActive) colors.ink else colors.muted,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 13.sp,
+            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.sizeIn(minWidth = 56.dp).padding(end = 8.dp),
+        )
+        Text(
+            text = chapter.title,
+            color = colors.ink,
+            fontFamily = InterFontFamily,
+            fontSize = 14.sp,
+            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
         )
     }
 }

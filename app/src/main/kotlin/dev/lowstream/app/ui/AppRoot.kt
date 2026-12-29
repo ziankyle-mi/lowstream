@@ -54,6 +54,8 @@ import dev.lowstream.app.ui.components.SideNav
 import dev.lowstream.app.ui.components.TopMasthead
 import dev.lowstream.app.ui.feed.FeedCategories
 import dev.lowstream.app.ui.feed.FeedScreen
+import dev.lowstream.app.ui.feed.FeedTabFollowing
+import dev.lowstream.app.ui.feed.FeedTabTop
 import dev.lowstream.app.ui.player.PlayerHost
 import dev.lowstream.app.ui.saved.SaveSheet
 import dev.lowstream.app.ui.saved.SavedScreen
@@ -137,25 +139,32 @@ fun AppRoot(
         TasteProfile.build(history, watchLater, subs, bookmarks, notInterested)
     }
 
-    fun loadFeed(category: String) {
-        val picked = category.takeIf { it in FeedCategories } ?: FeedCategories.first()
+    fun loadFeed(category: String, forceRefresh: Boolean = false) {
+        val picked = category.takeIf { it in FeedCategories } ?: FeedTabTop
         feedCategory = picked
         feed.load {
-            val items = if (picked == FeedCategories.first()) {
-                val profile = TasteProfile.build(
-                    container.repo.history.value,
-                    container.repo.watchLater.value,
-                    container.repo.subscriptions.value,
-                    container.repo.bookmarks.value,
-                    container.repo.notInterested.value,
-                )
-                container.extractor.recommendedFeed(profile)
-            } else {
-                container.extractor.feedForCategory(picked)
+            val items = when (picked) {
+                FeedTabTop -> {
+                    val profile = TasteProfile.build(
+                        container.repo.history.value,
+                        container.repo.watchLater.value,
+                        container.repo.subscriptions.value,
+                        container.repo.bookmarks.value,
+                        container.repo.notInterested.value,
+                    )
+                    container.extractor.recommendedFeed(profile)
+                }
+                FeedTabFollowing -> {
+                    container.extractor.followingFeed(
+                        container.repo.subscriptions.value,
+                        forceRefresh = forceRefresh,
+                    )
+                }
+                else -> container.extractor.feedForCategory(picked)
             }
             val dismissed = container.repo.notInterested.value.map { it.videoId }.toSet()
             val visible = items.filterNot { it.id in dismissed }
-            visible.firstOrNull()?.let { hero -> container.extractor.prefetchStream(hero.url) }
+            visible.take(3).forEach { v -> container.extractor.prefetchStream(v.url) }
             Results(visible)
         }
     }
@@ -206,15 +215,25 @@ fun AppRoot(
 
     fun toggleSubscription(channel: ChannelItem) {
         scope.launch {
-            if (!container.repo.toggleSubscription(channel)) {
-                snackbarHost.currentSnackbarData?.dismiss()
+            val nowFollowing = container.repo.toggleSubscription(channel)
+            if (feedCategory == FeedTabFollowing) {
+                loadFeed(FeedTabFollowing)
+            }
+            snackbarHost.currentSnackbarData?.dismiss()
+            if (nowFollowing) {
+                snackbarHost.showSnackbar(
+                    "Following ${channel.name}",
+                    duration = SnackbarDuration.Short,
+                )
+            } else {
                 val choice = snackbarHost.showSnackbar(
-                    "Unsubscribed from ${channel.name}",
+                    "Unfollowed ${channel.name}",
                     actionLabel = "Undo",
                     duration = SnackbarDuration.Short,
                 )
                 if (choice == SnackbarResult.ActionPerformed && !container.repo.isSubscribed(channel.url)) {
                     container.repo.toggleSubscription(channel)
+                    if (feedCategory == FeedTabFollowing) loadFeed(FeedTabFollowing)
                 }
             }
         }
@@ -371,26 +390,30 @@ fun AppRoot(
                                                 videos = remember(feed.results.videos, notInterestedIds) {
                                                     feed.results.videos.filterNot { it.id in notInterestedIds }
                                                 },
-                                                continueWatching = if (feedCategory == FeedCategories.first()) remember(history, notInterestedIds) {
+                                                continueWatching = if (feedCategory == FeedTabTop) remember(history, notInterestedIds) {
                                                     history.filter { it.watchedProgress in 0.03f..0.92f && it.id !in notInterestedIds }.take(8)
                                                 } else emptyList(),
-                                                tunedTopics = if (feedCategory == FeedCategories.first()) {
+                                                followedChannels = subs,
+                                                tunedTopics = if (feedCategory == FeedTabTop) {
                                                     tasteProfile.summaryLabels(3)
                                                 } else emptyList(),
                                                 isLoading = feed.loading,
                                                 error = if (feed.failed) "Check your connection and try again." else null,
                                                 isOnline = isOnline,
-                                                onSelectCategory = ::loadFeed,
+                                                onSelectCategory = { loadFeed(it) },
                                                 onQueue = ::queue,
                                                 onMore = { actionVideo = it },
                                                 onOpenDownloads = { subStack.add(SubRoute.Downloads) },
+                                                onOpenChannel = ::openChannel,
+                                                onOpenSearch = { selectMainTab(MainTab.SEARCH) },
                                                 onVideoClick = { playVideo(it) },
-                                                onRetry = { loadFeed(feedCategory) },
+                                                onRetry = { loadFeed(feedCategory, forceRefresh = true) },
                                             )
                                             MainTab.SEARCH -> SearchScreen(
                                                 query = searchQuery,
                                                 filter = searchFilter,
                                                 state = search,
+                                                followedUrls = remember(subs) { subs.map { it.url }.toSet() },
                                                 onQueue = ::queue,
                                                 onMore = { actionVideo = it },
                                                 hasSearched = submitted.isNotEmpty(),
@@ -408,6 +431,7 @@ fun AppRoot(
                                                 onSubmitSearch = ::runSearch,
                                                 onVideoClick = { playVideo(it) },
                                                 onChannelClick = ::openChannel,
+                                                onToggleFollow = ::toggleSubscription,
                                             )
                                             MainTab.SAVED -> SavedScreen(
                                                 history = history,
@@ -494,6 +518,7 @@ fun AppRoot(
                 video = video,
                 inQueue = playback.queue.any { it.id == video.id },
                 inWatchLater = watchLater.any { it.id == video.id },
+                isFollowing = video.channelUrl.isNotBlank() && subs.any { it.url == video.channelUrl },
                 onAddToQueue = { queue(video) },
                 onToggleWatchLater = {
                     scope.launch {
@@ -522,6 +547,7 @@ fun AppRoot(
                         }
                     }
                 },
+                onToggleFollow = ::toggleSubscription,
                 onOpenChannel = { ch ->
                     overlay = PlayerOverlay.COLLAPSED
                     openChannel(ch)

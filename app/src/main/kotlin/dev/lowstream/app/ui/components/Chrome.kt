@@ -324,7 +324,7 @@ fun TopMasthead(
         }
         TopBarIconButton(
             kind = IconKind.SUBS,
-            contentDescription = "Subscriptions",
+            contentDescription = "Following",
             tint = colors.muted,
             size = 20.dp,
             onClick = onOpenSubscriptions,
